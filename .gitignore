@@ -1,0 +1,5 @@
+third_party/
+dist/BepInEx/plugins/LifeslideGPWS/LifeslideGPWS.dll
+*.swp
+__pycache__/
+dist/
