@@ -19,6 +19,9 @@ namespace LifeslideGPWS
         private GUIStyle _headerStyle;
         private GUIStyle _monoStyle;
         private GUIStyle _tinyStyle;
+        private GUIStyle _rowStyle;
+        private readonly Rect[] _labelRects = new Rect[30];
+        private int _labelRectCount = 0;
         private bool _ready = false;
 
         private void EnsureResources()
@@ -45,6 +48,12 @@ namespace LifeslideGPWS
             _tinyStyle.fontStyle = FontStyle.Bold;
             _tinyStyle.alignment = TextAnchor.MiddleCenter;
             _tinyStyle.normal.textColor = new Color(0.90f, 0.95f, 0.98f, 0.98f);
+
+            _rowStyle = new GUIStyle(GUI.skin.label);
+            _rowStyle.fontSize = 11;
+            _rowStyle.fontStyle = FontStyle.Bold;
+            _rowStyle.alignment = TextAnchor.MiddleLeft;
+            _rowStyle.normal.textColor = new Color(0.90f, 0.96f, 1.0f, 0.98f);
 
             _ready = true;
         }
@@ -81,17 +90,26 @@ namespace LifeslideGPWS
                 if (drawFull)
                 {
                     DrawSplineCorridor(cam, plan);
-                    DrawSensorLattice(cam, plan);
+                    if (plan.UseMpc && plan.MpcPlans != null && plan.MpcPlanCount > 0)
+                        DrawMpcTrajectories(cam, plan);
+                    else
+                        DrawSensorLattice(cam, plan);
                     DrawHazards(cam, plan);
                     DrawPowerups(cam, plan);
                     DrawTimeGems(cam, plan);
                 }
-                DrawPlannedPathArc(cam, plan);
+                if (!plan.UseMpc || !drawFull)
+                    DrawPlannedPathArc(cam, plan);
                 DrawTargetReticle(cam, plan);
             }
 
             if (drawFull)
-                DrawPlannerPanel(plan);
+            {
+                if (plan.UseMpc && plan.MpcPlans != null && plan.MpcPlanCount > 0)
+                    DrawMpcPanel(plan);
+                else
+                    DrawPlannerPanel(plan);
+            }
         }
 
         private void DrawSplineCorridor(Camera cam, AutopilotPlan plan)
@@ -236,6 +254,246 @@ namespace LifeslideGPWS
                         string.Format("TIME {0:F0}u", plan.TargetGemDist), lockCol);
                 }
             }
+        }
+
+        private void DrawMpcTrajectories(Camera cam, AutopilotPlan plan)
+        {
+            int count = plan.MpcPlanCount;
+            if (count <= 0 || plan.MpcRankedIndices == null) return;
+
+            float bestScore = plan.MpcPlans[plan.MpcRankedIndices[0]].TotalScore;
+            float worstScore = plan.MpcPlans[plan.MpcRankedIndices[count - 1]].TotalScore;
+            float range = Mathf.Max(10f, bestScore - worstScore);
+            _labelRectCount = 0;
+
+            // Draw worst -> best so higher-scoring & winning plans always render on top!
+            for (int r = count - 1; r >= 0; r--)
+            {
+                int idx = plan.MpcRankedIndices[r];
+                if (idx < 0 || idx >= count) continue;
+                MpcPlanResult mp = plan.MpcPlans[idx];
+                if (mp.Points == null || mp.PointCount < 2) continue;
+
+                float norm = Mathf.Clamp01((mp.TotalScore - worstScore) / range);
+                Color col;
+                float baseWidth;
+                if (mp.IsBest)
+                {
+                    col = StateToColor(plan.State, 0.98f);
+                    baseWidth = 5.6f;
+                }
+                else if (mp.Crashed)
+                {
+                    col = new Color(1.0f, 0.20f, 0.18f, Mathf.Lerp(0.32f, 0.58f, norm));
+                    baseWidth = 1.6f;
+                }
+                else if (mp.HitHazard)
+                {
+                    col = new Color(1.0f, 0.34f, 0.62f, 0.54f);
+                    baseWidth = 1.8f;
+                }
+                else if (r <= 2)
+                {
+                    col = new Color(0.26f, 0.92f, 1.0f, 0.72f);
+                    baseWidth = 2.6f;
+                }
+                else
+                {
+                    col = Color.Lerp(
+                        new Color(0.35f, 0.52f, 0.85f, 0.36f),
+                        new Color(0.95f, 0.88f, 0.24f, 0.58f),
+                        norm);
+                    baseWidth = 1.8f;
+                }
+
+                // Draw projected polyline
+                Vector2 prev;
+                bool hasPrev = ProjectToGui(cam, mp.Points[0], out prev);
+                float nextTickT = 2.0f;
+                Vector2 labelAnchor = prev;
+                bool hasAnchor = false;
+                int anchorIdx = mp.IsBest ? (mp.PointCount - 1) : Mathf.Clamp(mp.PointCount - 1, 1, Mathf.Max(1, Mathf.Min(mp.PointCount - 1, 16)));
+
+                for (int i = 1; i < mp.PointCount; i++)
+                {
+                    Vector2 cur;
+                    bool hasCur = ProjectToGui(cam, mp.Points[i], out cur);
+                    if (hasPrev && hasCur)
+                    {
+                        float w = mp.IsBest ? Mathf.Lerp(baseWidth, 2.8f, i / (float)mp.PointCount) : baseWidth;
+                        DrawLine(prev, cur, w, col);
+                    }
+                    if (mp.IsBest && hasCur && mp.Times != null && mp.Times[i] >= nextTickT)
+                    {
+                        DrawDiamond(cur, 4.5f, Color.white);
+                        nextTickT += 2.0f;
+                    }
+                    if (hasCur && (i == anchorIdx || (!hasAnchor && i == mp.PointCount - 1)))
+                    {
+                        labelAnchor = cur;
+                        hasAnchor = true;
+                    }
+                    prev = cur;
+                    hasPrev = hasCur;
+                }
+
+                // Mark crash X
+                if (mp.Crashed)
+                {
+                    Vector2 cp;
+                    if (ProjectToGui(cam, mp.CrashPos, out cp))
+                        DrawCross(cp, 6.0f, 2.0f, new Color(1.0f, 0.20f, 0.16f, 0.90f));
+                }
+
+                // Draw score label pills on winning plan + all plans (if enabled)
+                if (hasAnchor && (mp.IsBest || plan.MpcShowAllScores))
+                {
+                    // Clamp near screen bounds
+                    float lx = Mathf.Clamp(labelAnchor.x - 42f, 8f, Screen.width - 372f);
+                    float ly = Mathf.Clamp(labelAnchor.y - 10f, 8f, Screen.height - 76f);
+                    string tag = mp.Crashed ? string.Format(" X{0:F1}s", mp.CrashTime)
+                        : (mp.HitHazard ? " PL!"
+                        : (mp.CollectedWill ? " W+"
+                        : (mp.GemsPredicted > 0 ? string.Format(" G{0}", mp.GemsPredicted) : "")));
+                    string text = string.Format("{0} {1:+0;-0;0}{2}", mp.Name, mp.TotalScore, tag);
+                    float lw = mp.IsBest ? 128f : 104f;
+                    float lh = mp.IsBest ? 20f : 16f;
+                    Rect lr = new Rect(lx, ly, lw, lh);
+
+                    // Lightweight de-overlap push for non-best pills
+                    if (!mp.IsBest)
+                    {
+                        for (int k = 0; k < _labelRectCount; k++)
+                        {
+                            if (lr.Overlaps(_labelRects[k]))
+                            {
+                                lr.y = _labelRects[k].yMax + 1f;
+                                if (lr.yMax > Screen.height - 64f)
+                                    lr = Rect.zero;
+                            }
+                        }
+                    }
+
+                    if (lr.width > 1f && _labelRectCount < _labelRects.Length)
+                    {
+                        _labelRects[_labelRectCount++] = lr;
+                        Color bg = mp.IsBest
+                            ? new Color(0.03f, 0.16f, 0.12f, 0.90f)
+                            : new Color(0.02f, 0.04f, 0.07f, 0.72f);
+                        DrawRect(lr, bg);
+                        if (mp.IsBest)
+                            DrawRectOutline(lr, 1.4f, col);
+                        Color prevC = GUI.color;
+                        GUI.color = mp.IsBest ? Color.white : new Color(col.r, col.g, col.b, 0.96f);
+                        GUI.Label(lr, text, mp.IsBest ? _tinyStyle : _rowStyle);
+                        GUI.color = prevC;
+                    }
+                }
+            }
+        }
+
+        private void DrawMpcPanel(AutopilotPlan plan)
+        {
+            int count = plan.MpcPlanCount;
+            float rowH = 15.2f;
+            float listH = count * rowH;
+            float panelW = 348f;
+            float panelH = 42f + listH + 102f;
+            float x0 = Screen.width - panelW - 18f;
+            float y0 = 16f;
+
+            GUI.DrawTexture(new Rect(x0, y0, panelW, panelH), _panelBg);
+            Color accent = StateToColor(plan.State, 0.98f);
+            DrawRect(new Rect(x0, y0, panelW, 4f), accent);
+
+            string stateLabel = plan.Engaged
+                ? string.Format("MPC {0:F0}s  \u00B7  {1}", plan.MpcHorizonSeconds, plan.MpcBestName ?? "?")
+                : "MPC MONITOR (F6)";
+            GUI.color = accent;
+            GUI.Label(new Rect(x0 + 12f, y0 + 8f, panelW - 24f, 22f), stateLabel, _headerStyle);
+            GUI.color = Color.white;
+
+            // Score range for horizontal bars
+            float bestScore = plan.MpcPlans[plan.MpcRankedIndices[0]].TotalScore;
+            float worstScore = plan.MpcPlans[plan.MpcRankedIndices[count - 1]].TotalScore;
+            float range = Mathf.Max(10f, bestScore - worstScore);
+
+            float ly = y0 + 36f;
+            float barX = x0 + 84f;
+            float barW = 112f;
+
+            for (int r = 0; r < count; r++)
+            {
+                int idx = plan.MpcRankedIndices[r];
+                MpcPlanResult mp = plan.MpcPlans[idx];
+                float ry = ly + r * rowH;
+
+                if (mp.IsBest)
+                    DrawRect(new Rect(x0 + 6f, ry, panelW - 12f, rowH - 1f), new Color(0.10f, 0.34f, 0.24f, 0.72f));
+
+                Color rc = mp.IsBest ? accent
+                    : (mp.Crashed ? new Color(1.0f, 0.32f, 0.28f, 0.95f)
+                    : (mp.HitHazard ? new Color(1.0f, 0.42f, 0.72f, 0.95f)
+                    : (r <= 2 ? new Color(0.40f, 0.94f, 1.0f, 0.95f) : new Color(0.84f, 0.90f, 0.96f, 0.88f))));
+
+                // Rank + Plan name
+                GUI.color = rc;
+                GUI.Label(new Rect(x0 + 10f, ry, 80f, rowH),
+                    string.Format("{0,2}.{1}", r + 1, mp.Name), _rowStyle);
+
+                // Horizontal score bar
+                float frac = Mathf.Clamp01((mp.TotalScore - worstScore) / range);
+                DrawRect(new Rect(barX + 6f, ry + 3f, barW - 6f, rowH - 6f), new Color(0.10f, 0.14f, 0.20f, 0.85f));
+                DrawRect(new Rect(barX + 6f, ry + 3f, Mathf.Max(2f, (barW - 6f) * frac), rowH - 6f), new Color(rc.r, rc.g, rc.b, mp.IsBest ? 0.92f : 0.70f));
+
+                // Score + tags
+                string tags = "";
+                if (mp.Crashed) tags = string.Format(" C{0:F1}", mp.CrashTime);
+                else if (mp.HitHazard) tags = " PL";
+                if (mp.CollectedWill) tags += " W+";
+                else if (mp.PowerupsPredicted > 0) tags += " P" + mp.PowerupsPredicted;
+                if (mp.GemsPredicted > 0) tags += " G" + mp.GemsPredicted;
+
+                GUI.Label(new Rect(barX + barW + 6f, ry, 136f, rowH),
+                    string.Format("{0:+0;-0;0}{1}", mp.TotalScore, tags), _rowStyle);
+                GUI.color = Color.white;
+            }
+
+            // Bottom CMD stick box & flight summary
+            float sy = ly + listH + 8f;
+            float boxSize = 62f;
+            Rect steerBox = new Rect(x0 + 12f, sy, boxSize, boxSize);
+            DrawRect(steerBox, new Color(0.08f, 0.12f, 0.17f, 0.94f));
+            DrawRectOutline(steerBox, 1.5f, new Color(0.45f, 0.68f, 0.82f, 0.72f));
+            Vector2 mid = new Vector2(steerBox.x + boxSize * 0.5f, steerBox.y + boxSize * 0.5f);
+            DrawLine(new Vector2(steerBox.x + 2f, mid.y), new Vector2(steerBox.xMax - 2f, mid.y), 1f, new Color(1f, 1f, 1f, 0.22f));
+            DrawLine(new Vector2(mid.x, steerBox.y + 2f), new Vector2(mid.x, steerBox.yMax - 2f), 1f, new Color(1f, 1f, 1f, 0.22f));
+            Vector2 stickPt = new Vector2(
+                mid.x + plan.CommandSteer.x * (boxSize * 0.44f),
+                mid.y + plan.CommandSteer.y * (boxSize * 0.44f));
+            DrawLine(mid, stickPt, 2.8f, accent);
+            DrawRect(new Rect(stickPt.x - 4f, stickPt.y - 4f, 8f, 8f), Color.white);
+
+            MpcPlanResult best = plan.MpcPlans[plan.MpcBestIndex];
+            float tx = x0 + 84f;
+            GUI.Label(new Rect(tx, sy, 252f, 19f),
+                string.Format("AVG {0:F0}  END {1:F0}  PRG {2:F0}u", best.AvgSpeed, best.EndSpeed, best.ProgressUnits), _monoStyle);
+            GUI.color = plan.UrgentTime
+                ? new Color(1.0f, 0.45f, 0.16f, 1.0f)
+                : new Color(1.0f, 0.92f, 0.28f, 1.0f);
+            GUI.Label(new Rect(tx, sy + 20f, 252f, 19f),
+                string.Format("TM {0}  G+{1}  HAZ {2}",
+                    plan.HasTimeController ? string.Format("{0:F1}s", plan.RemainingTime) : "---",
+                    plan.TimeGemsCollected, plan.HazardCount), _monoStyle);
+            GUI.color = new Color(0.36f, 1.0f, 0.50f, 1.0f);
+            GUI.Label(new Rect(tx, sy + 40f, 252f, 19f),
+                string.Format("ITEM {0}  USED {1}  CMD ({2:F1},{3:F1})",
+                    string.IsNullOrEmpty(plan.HeldPowerupLabel) ? "-" : plan.HeldPowerupLabel,
+                    plan.PowerupsUsed, plan.CommandSteer.x, plan.CommandSteer.y), _monoStyle);
+            GUI.color = Color.white;
+
+            GUI.Label(new Rect(x0 + 10f, y0 + panelH - 22f, panelW - 20f, 18f),
+                "F5 VIZ  \u00B7  F6 AP  \u00B7  F7 MUTE  \u00B7  F10 PACK", _tinyStyle);
         }
 
         private void DrawSensorLattice(Camera cam, AutopilotPlan plan)

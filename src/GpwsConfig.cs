@@ -73,6 +73,10 @@ namespace LifeslideGPWS
         public ConfigEntry<float> ApHazardMargin;
         public ConfigEntry<bool> ApCollectPowerups;
         public ConfigEntry<bool> ApAutoUsePowerups;
+        public ConfigEntry<bool> ApUseMpcPlanner;
+        public ConfigEntry<float> ApMpcHorizonSeconds;
+        public ConfigEntry<float> ApMpcSimDtNear;
+        public ConfigEntry<bool> ApMpcShowAllScores;
 
         // Hotkeys
         public ConfigEntry<KeyCode> MuteKey;
@@ -196,6 +200,14 @@ namespace LifeslideGPWS
                 "Opportunistically steer through reachable powerups (green Will accelerate, Leap, Knowledge).");
             ApAutoUsePowerups = config.Bind("Autopilot", "AutoUsePowerups", true,
                 "Automatically activate collected powerups (e.g. green Will boost on clear straights).");
+            ApUseMpcPlanner = config.Bind("Autopilot", "UseMpcPlanner", true,
+                "Use the 10s physics-simulation MPC rollout planner (disable to compare legacy lattice).");
+            ApMpcHorizonSeconds = config.Bind("Autopilot", "MpcHorizonSeconds", 10.0f,
+                "Forward physics simulation horizon (seconds) for candidate MPC plans.");
+            ApMpcSimDtNear = config.Bind("Autopilot", "MpcSimDtNear", 0.08f,
+                "Near-field MPC physics integration timestep (seconds, 0..2s); scales up smoothly farther out.");
+            ApMpcShowAllScores = config.Bind("Autopilot", "MpcShowAllScores", true,
+                "Show projected score labels on all candidate MPC trajectories in the 3D view.");
 
             MuteKey = config.Bind("Hotkeys", "MuteKey", KeyCode.F7,
                 "Toggle GPWS audio mute.");

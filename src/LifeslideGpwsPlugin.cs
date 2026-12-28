@@ -309,20 +309,48 @@ namespace LifeslideGPWS
 
                         PlayerProgress pp = _player != null ? _player.GetComponentInChildren<PlayerProgress>() : null;
                         float prog = (pp != null) ? (pp.progress * 100f) : -1f;
-                        string pStr = ap.HasTargetPowerup ? string.Format("({0}@{1:F0}u d={2})", ap.TargetPowerupLabel, ap.TargetPowerupDist, (ap.TargetPowerupPos - ap.PlanePos).ToString("F0")) : (!string.IsNullOrEmpty(ap.HeldPowerupLabel) ? ("[" + ap.HeldPowerupLabel + "]") : "");
-                        Logger.LogInfo(string.Format(
-                            "AUTOTEST t={0:F1}s prog={1:F0}% st={2} tm={3:F0}s spd={4:F1} agl={5:F1}u p={6:F0} b={7:F0} lat={8:F0} clrLCR=({9:F2}/{10:F2}/{11:F2}) TB=({12:F2}/{13:F2}) best=({14},{15} y={16:F0} p={17:F0} c={18:F2}) cmd=({19:F2},{20:F2}) haz={21}({22:F0}u) g={23}/{24} pu={25}/{26}{27} pos={28} ct={29}",
-                            _autoTestFlightTime, prog, ap.State,
-                            ap.HasTimeController ? ap.RemainingTime : -1f,
-                            t.SpeedUnits, t.HasGroundBelow ? t.AglUnits : -1f,
-                            t.PitchDeg, t.BankDeg, ap.LateralOffset,
-                            cL, cC, cR, cTop, cBot,
-                            br.Col, br.Row, br.YawDeg, br.PitchDeg, br.RawClearance,
-                            ap.CommandSteer.x, ap.CommandSteer.y,
-                            ap.HazardCount, ap.NearestHazardDist < 900f ? ap.NearestHazardDist : -1f,
-                            ap.TotalTimeGemsAhead, ap.TimeGemsCollected,
-                            ap.PowerupCount, ap.PowerupsUsed, pStr,
-                            ap.PlanePos.ToString("F0"), ap.CorridorTarget.ToString("F0")));
+                        string pStr = ap.HasTargetPowerup ? string.Format("({0}@{1:F0}u d={2} pw=({3:F0},c={4:F1}s,w={5},hz={6:F0}))", ap.TargetPowerupLabel, ap.TargetPowerupDist, (ap.TargetPowerupPos - ap.PlanePos).ToString("F0"), _autopilot.MpcLastPwrPlanInfo.x, _autopilot.MpcLastPwrPlanInfo.y, _autopilot.MpcLastPwrWill, _autopilot.MpcLastPwrPlanInfo.z) : (!string.IsNullOrEmpty(ap.HeldPowerupLabel) ? ("[" + ap.HeldPowerupLabel + "]") : "");
+                        if (ap.UseMpc && ap.MpcPlanCount > 0)
+                        {
+                            string r2 = "";
+                            if (ap.MpcRankedIndices != null && ap.MpcPlanCount >= 2 && ap.MpcPlans != null)
+                            {
+                                MpcPlanResult s1 = ap.MpcPlans[ap.MpcRankedIndices[1]];
+                                r2 = string.Format(" r2={0}({1:F0},c={2:F1}s)", s1.Name, s1.TotalScore, s1.CrashTime);
+                            }
+                            MpcPlanResult bw = (ap.MpcPlans != null && ap.MpcBestIndex >= 0 && ap.MpcBestIndex < ap.MpcPlanCount)
+                                ? ap.MpcPlans[ap.MpcBestIndex] : default(MpcPlanResult);
+                            Logger.LogInfo(string.Format(
+                                "AUTOTEST t={0:F1}s prog={1:F0}% st={2} tm={3:F0}s spd={4:F1} agl={5:F1}u p={6:F0} b={7:F0} lat={8:F0} mpc={9}({10:F0} c={11:F1}s g={12} w={13} av={14:F0} end={15:F0} p={16:F0}u hz={17:F0}){18} cmd=({19:F2},{20:F2}) haz={21}({22:F0}u) g={23}/{24} pu={25}/{26}{27} pos={28}",
+                                _autoTestFlightTime, prog, ap.State,
+                                ap.HasTimeController ? ap.RemainingTime : -1f,
+                                t.SpeedUnits, t.HasGroundBelow ? t.AglUnits : -1f,
+                                t.PitchDeg, t.BankDeg, ap.LateralOffset,
+                                ap.MpcBestName ?? "?", ap.BestScore, bw.CrashTime,
+                                bw.GemsPredicted, bw.CollectedWill ? 1 : 0,
+                                bw.AvgSpeed, bw.EndSpeed, bw.ProgressUnits, bw.HazardPenalty, r2,
+                                ap.CommandSteer.x, ap.CommandSteer.y,
+                                ap.HazardCount, ap.NearestHazardDist < 900f ? ap.NearestHazardDist : -1f,
+                                ap.TotalTimeGemsAhead, ap.TimeGemsCollected,
+                                ap.PowerupCount, ap.PowerupsUsed, pStr,
+                                ap.PlanePos.ToString("F0")));
+                        }
+                        else
+                        {
+                            Logger.LogInfo(string.Format(
+                                "AUTOTEST t={0:F1}s prog={1:F0}% st={2} tm={3:F0}s spd={4:F1} agl={5:F1}u p={6:F0} b={7:F0} lat={8:F0} clrLCR=({9:F2}/{10:F2}/{11:F2}) TB=({12:F2}/{13:F2}) best=({14},{15} y={16:F0} p={17:F0} c={18:F2}) cmd=({19:F2},{20:F2}) haz={21}({22:F0}u) g={23}/{24} pu={25}/{26}{27} pos={28} ct={29}",
+                                _autoTestFlightTime, prog, ap.State,
+                                ap.HasTimeController ? ap.RemainingTime : -1f,
+                                t.SpeedUnits, t.HasGroundBelow ? t.AglUnits : -1f,
+                                t.PitchDeg, t.BankDeg, ap.LateralOffset,
+                                cL, cC, cR, cTop, cBot,
+                                br.Col, br.Row, br.YawDeg, br.PitchDeg, br.RawClearance,
+                                ap.CommandSteer.x, ap.CommandSteer.y,
+                                ap.HazardCount, ap.NearestHazardDist < 900f ? ap.NearestHazardDist : -1f,
+                                ap.TotalTimeGemsAhead, ap.TimeGemsCollected,
+                                ap.PowerupCount, ap.PowerupsUsed, pStr,
+                                ap.PlanePos.ToString("F0"), ap.CorridorTarget.ToString("F0")));
+                        }
                     }
                 }
 
