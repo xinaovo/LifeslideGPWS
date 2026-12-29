@@ -3072,10 +3072,12 @@ namespace LifeslideGPWS
                     if (otherPwr > 0) itemScore += otherPwr * (res.CollectedKnowledge && needKnowledgeGate ? 680f : 30f);
                     else if (needKnowledgeGate && res.MinKnowledgeDist < 18.0f && (!res.Crashed || res.CrashTime >= 1.0f))
                         itemScore += Mathf.Clamp01(Mathf.InverseLerp(18.0f, 3.8f, res.MinKnowledgeDist)) * ((spec.Mode == 3) ? 320f : 140f);
-                    // Never let high gem/item rewards mask an imminent crash (< 3.0s) or a stalling dive-out (< 38% maxSpeed)!
-                    // Exception: grabbing Knowledge when a locked gate blocks the path ahead IS how you clear the crash!
-                    if (res.Crashed && res.CrashTime < 3.0f && !(res.CollectedKnowledge && needKnowledgeGate && res.CrashTime >= 0.9f))
-                        itemScore *= Mathf.Clamp01((res.CrashTime - 1.2f) / 1.8f);
+                    // Never let high gem/item rewards mask an imminent crash (< 4.2s when plenty of time, < 3.0s when low)
+                    // or a stalling dive-out (< 42% maxSpeed)! Exception: grabbing Knowledge for a locked gate ahead.
+                    float itemSafeCrashT = (remainingTime >= 16f) ? 4.2f : 3.0f;
+                    float itemZeroCrashT = (remainingTime >= 16f) ? 2.6f : 1.2f;
+                    if (res.Crashed && res.CrashTime < itemSafeCrashT && !(res.CollectedKnowledge && needKnowledgeGate && res.CrashTime >= 0.9f))
+                        itemScore *= Mathf.Clamp01((res.CrashTime - itemZeroCrashT) / (itemSafeCrashT - itemZeroCrashT));
                     float minSpdRatio = res.MinSpeed / Mathf.Max(10f, physParams.MaxSpeed);
                     if (minSpdRatio < 0.42f && !res.CollectedWill)
                         itemScore *= Mathf.Clamp01((minSpdRatio - 0.22f) / 0.20f);
