@@ -12,11 +12,16 @@ namespace LifeslideGPWS
         public bool Crashed;
         public float CrashTime;
         public Vector3 CrashPos;
+        public Vector3 CrashNormal;
+        public Vector3 CrashDir;
         public bool HitHazard;
         public float HazardTime;
         public int GemsPredicted;
         public int PowerupsPredicted;
         public bool CollectedWill;
+        public float MinWillDist;
+        public float WillCollectChance;
+        public float GemProxScore;
         public float ProgressUnits;
         public float AvgSpeed;
         public float EndSpeed;
@@ -143,7 +148,8 @@ namespace LifeslideGPWS
             p.PitchRestrictionSmoothness = phys.pitchRestrictionSmoothness;
 
             float baseLift = (stats != null) ? stats.lift : 1.0f;
-            p.MultipliedLift = ReadFloat(FiMultipliedLift, phys, baseLift * p.LiftMultiplier);
+            float reflLift = ReadFloat(FiMultipliedLift, phys, baseLift * p.LiftMultiplier);
+            p.MultipliedLift = (reflLift > 0.001f) ? reflLift : (baseLift * p.LiftMultiplier);
 
             p.SpeedPickupCurve = phys.speedPickupCurve;
             p.SpeedAlignCurve = phys.speedAlignCurve;
@@ -343,18 +349,21 @@ namespace LifeslideGPWS
             vel += (-rbForward) * (localVel.z * p.AirFriction * dt * invMass);
 
             // 8. Simulated Will+ boost carryover if predicted collected during rollout
+            float speedCap = p.MaxSpeed;
             if (s.WillBoostTimer > 0f)
             {
                 s.WillBoostTimer = Mathf.Max(0f, s.WillBoostTimer - dt);
                 vel += rbForward * (10.5f * dt);
+                // Real game allows Will+ accelerate orb to exceed nominal maxSpeed (~+18%, e.g. 47.5 -> 56.1 u/s)
+                speedCap = p.MaxSpeed * 1.18f;
             }
 
             // 9. Unity Rigidbody.drag
             if (p.Drag > 0.0001f)
                 vel *= Mathf.Clamp01(1f - p.Drag * dt);
 
-            // 10. Clamp to maxSpeed
-            vel = Vector3.ClampMagnitude(vel, p.MaxSpeed);
+            // 10. Clamp to speedCap (nominal maxSpeed, or boosted during Will+)
+            vel = Vector3.ClampMagnitude(vel, speedCap);
 
             s.Vel = vel;
             s.Rot = newRot;

@@ -166,15 +166,15 @@ namespace LifeslideGPWS
         public const int MaxStreamPoints = 20;
         public const int MaxHazards = 24;
         public const int MaxPowerups = 16;
-        public const int MaxMpcPlans = 24;
+        public const int MaxMpcPlans = 25;
         public const int MaxMpcSamples = 48;
         public const int MaxSimGems = 160;
-        public const int MaxSimPowerups = 20;
+        public const int MaxSimPowerups = 24;
 
         private struct MpcPlanSpec
         {
             public string Name;
-            public int Mode; // 0=prev, 1=spline, 2=gemSeek, 3=pwrSeek, 4=openLoopThenSpline, 5=twoStageThenSpline
+            public int Mode; // 0=prev, 1=spline, 2=gemSeek, 3=pwrSeek, 4=openLoopThenSpline, 5=twoStageThenSpline, 6=gemClusterSeek
             public float OpenLoopDur;
             public Vector2 OpenLoopCmd;
             public float Stage2Dur;
@@ -186,7 +186,7 @@ namespace LifeslideGPWS
 
         private static readonly MpcPlanSpec[] MpcSpecs = new MpcPlanSpec[MaxMpcPlans]
         {
-            new MpcPlanSpec { Name = "PREV",    Mode = 0, OpenLoopDur = 0.16f, OpenLoopCmd = Vector2.zero,                FollowLat =   0f, FollowAlt = 14.0f, StabilityBonus = 1.6f },
+            new MpcPlanSpec { Name = "PREV",    Mode = 0, OpenLoopDur = 0.16f, OpenLoopCmd = Vector2.zero,                FollowLat =   0f, FollowAlt = 14.0f, StabilityBonus = 3.0f },
             // 5 wide lateral corridor lanes spanning the entire canyon (-32u .. +32u)
             new MpcPlanSpec { Name = "W-LEFT",  Mode = 1, OpenLoopDur = 0.00f, OpenLoopCmd = Vector2.zero,                FollowLat = -32f, FollowAlt = 14.0f, StabilityBonus = 0.0f },
             new MpcPlanSpec { Name = "MID-L",   Mode = 1, OpenLoopDur = 0.00f, OpenLoopCmd = Vector2.zero,                FollowLat = -16f, FollowAlt = 13.0f, StabilityBonus = 0.0f },
@@ -197,8 +197,9 @@ namespace LifeslideGPWS
             new MpcPlanSpec { Name = "LOW-SPD", Mode = 1, OpenLoopDur = 0.00f, OpenLoopCmd = Vector2.zero,                FollowLat =   0f, FollowAlt =  6.5f, StabilityBonus = 0.0f },
             new MpcPlanSpec { Name = "HIGH-24", Mode = 1, OpenLoopDur = 0.00f, OpenLoopCmd = Vector2.zero,                FollowLat =   0f, FollowAlt = 24.0f, StabilityBonus = 0.0f },
             new MpcPlanSpec { Name = "SOAR-32", Mode = 1, OpenLoopDur = 0.00f, OpenLoopCmd = Vector2.zero,                FollowLat =   0f, FollowAlt = 32.0f, StabilityBonus = 0.0f },
-            // 2 dedicated item-seeking lines (chaining gem stream & WILL+ orb)
-            new MpcPlanSpec { Name = "GEM-RUN", Mode = 2, OpenLoopDur = 0.00f, OpenLoopCmd = Vector2.zero,                FollowLat =   0f, FollowAlt = 12.5f, StabilityBonus = 0.0f },
+            // 3 dedicated item-seeking lines (nearest gem stream, densest gem cluster, powerups)
+            new MpcPlanSpec { Name = "GEM-RUN", Mode = 2, OpenLoopDur = 0.00f, OpenLoopCmd = Vector2.zero,                FollowLat =   0f, FollowAlt = 10.5f, StabilityBonus = 0.0f },
+            new MpcPlanSpec { Name = "GEM-CLU", Mode = 6, OpenLoopDur = 0.00f, OpenLoopCmd = Vector2.zero,                FollowLat =   0f, FollowAlt = 10.5f, StabilityBonus = 0.0f },
             new MpcPlanSpec { Name = "PWR-RUN", Mode = 3, OpenLoopDur = 0.00f, OpenLoopCmd = Vector2.zero,                FollowLat =   0f, FollowAlt = 12.5f, StabilityBonus = 0.0f },
             // 4 bold sweeping / snapping lateral maneuvers (distinct wide arcs!)
             new MpcPlanSpec { Name = "L-SNAP",  Mode = 4, OpenLoopDur = 0.65f, OpenLoopCmd = new Vector2(-1.00f,  0.00f), FollowLat = -28f, FollowAlt = 14.0f, StabilityBonus = 0.0f },
@@ -230,6 +231,7 @@ namespace LifeslideGPWS
 
         private readonly GpwsConfig _config;
         private readonly RaycastHit[] _hitBuffer = new RaycastHit[64];
+        private Vector3 _lastHitNormal = Vector3.up;
         private readonly SplineSample _sampleScratch = new SplineSample();
 
         private readonly Vector3[] _splinePoints = new Vector3[MaxSplinePoints];
@@ -242,17 +244,52 @@ namespace LifeslideGPWS
         private readonly int[] _mpcRankedIndices = new int[MaxMpcPlans];
         private readonly Vector3[] _simGemPos = new Vector3[MaxSimGems];
         private readonly int[] _simGemStamp = new int[MaxSimGems];
+        private readonly int[] _simGemDensity = new int[MaxSimGems];
         private int _simGemCount = 0;
+        private Vector3 _simGemMin = Vector3.zero;
+        private Vector3 _simGemMax = Vector3.zero;
         private readonly Vector3[] _simPwrPos = new Vector3[MaxSimPowerups];
         private readonly Powerup.PowerupType[] _simPwrType = new Powerup.PowerupType[MaxSimPowerups];
         private readonly int[] _simPwrStamp = new int[MaxSimPowerups];
         private int _simPwrCount = 0;
+        private Vector3 _simPwrMin = Vector3.zero;
+        private Vector3 _simPwrMax = Vector3.zero;
+        private float _mpcLastReplanMs = 0f;
+        private float _mpcRemainingTime = 99f;
+        private bool _mpcCachedHasSpline = false;
+        private int _mpcCachedSplineCount = 0;
+        private Vector3 _mpcCachedCorridorTarget = Vector3.zero;
+        private Vector3 _mpcCachedFarCorridorTarget = Vector3.zero;
+        private float _mpcCachedLateralOffset = 0f;
+        private float _mpcCachedCorridorDist = 0f;
+        private Vector3 _mpcCachedCorridorDir = Vector3.forward;
+        private int _mpcCachedHazardCount = 0;
+        private float _mpcCachedNearestHazardDist = 999f;
+        private int _mpcCachedPowerupCount = 0;
+        private bool _mpcCachedHasTargetPowerup = false;
+        private Vector3 _mpcCachedTargetPowerupPos = Vector3.zero;
+        private float _mpcCachedTargetPowerupDist = -1f;
+        private string _mpcCachedTargetPowerupLabel = string.Empty;
+        private float _mpcCachedTargetPowerupYawDeg = 0f;
+        private float _mpcCachedTargetPowerupPitchDeg = 0f;
+        private bool _mpcCachedHasTargetGem = false;
+        private Vector3 _mpcCachedTargetGemPos = Vector3.zero;
+        private float _mpcCachedTargetGemDist = -1f;
+        private int _mpcCachedVisibleGemCount = 0;
+        private int _mpcCachedTargetStreamCount = 0;
+        private int _mpcCachedTotalTimeGemsAhead = 0;
+        private float _mpcCachedTargetGemYawDeg = 0f;
+        private float _mpcCachedTargetGemPitchDeg = 0f;
+        public float MpcLastReplanMs { get { return _mpcLastReplanMs; } }
         private int _simStamp = 1;
         private Vector2 _mpcBestCmd = Vector2.zero;
         private int _mpcBestIdx = 1;
+        private int _mpcCommittedIdx = 1;
+        private float _mpcCommitTimer = 0f;
         private float _mpcLastBestCrashTime = 10f;
         private bool _mpcHasValidPlan = false;
         private bool _mpcLoggedParams = false;
+        private float _mpcMaxSpd = 70f;
         private Vector3 _mpcLastPwrPlanInfo = Vector3.zero; // x=score, y=crashT, z=hzPen
         private int _mpcLastPwrWill = 0;
         private float _chosenLaneLat = 0f;
@@ -276,6 +313,11 @@ namespace LifeslideGPWS
         // Cached read-only reflection accessors
         private static readonly FieldInfo FiGemsList =
             typeof(Gems).GetField("gems", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
+        private static readonly FieldInfo FiGemsCollectRange =
+            typeof(Gems).GetField("_collectRange", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
+        private float _realGemCollectRange = 4.0f;
+        private readonly float[] _simGemRange = new float[MaxSimGems];
+        private bool _loggedGemRange = false;
         private static readonly Type GemType = typeof(Gems).GetNestedType("Gem", BindingFlags.Public | BindingFlags.NonPublic);
         private static readonly FieldInfo FiGemPos =
             GemType != null ? GemType.GetField("position", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public) : null;
@@ -378,9 +420,9 @@ namespace LifeslideGPWS
             _cachedPlants = new CarnivorousPlant[0];
             _cachedDamageAreas = new DamageArea[0];
             _cachedPowerups = new Powerup[0];
-            _gemRefreshTimer = 0f;
-            _hazardRefreshTimer = 0f;
-            _powerupRefreshTimer = 0f;
+            _gemRefreshTimer = 0.0f;
+            _hazardRefreshTimer = 0.30f;
+            _powerupRefreshTimer = 0.60f;
             _timeRefreshTimer = 0f;
             _lockedStream = null;
             _timeController = null;
@@ -392,9 +434,12 @@ namespace LifeslideGPWS
             _mpcTickCounter = 0;
             _mpcBestCmd = Vector2.zero;
             _mpcBestIdx = 1;
+            _mpcCommittedIdx = 1;
+            _mpcCommitTimer = 0f;
             _mpcLastBestCrashTime = 10f;
             _mpcHasValidPlan = false;
             _mpcLoggedParams = false;
+            _loggedGemRange = false;
             for (int i = 0; i < MaxMpcPlans; i++)
             {
                 _mpcPlans[i].PointCount = 0;
@@ -523,6 +568,39 @@ namespace LifeslideGPWS
                 ? Mathf.Clamp01(Mathf.InverseLerp(42f, 14f, remainingTime))
                 : 0.40f;
             bool urgentTime = hasTimer && remainingTime <= _config.ApUrgentTimeSeconds.Value;
+
+            // Fast-path for non-replan MPC ticks: skip ALL spline projections, scene scans, reflection,
+            // and physics rollouts — just slew the committed steering command & auto-use powerups (< 0.02 ms!).
+            bool useMpcEarly = _config.ApUseMpcPlanner.Value;
+            if (useMpcEarly && _mpcHasValidPlan)
+            {
+                _mpcTickCounter++;
+                _mpcCommitTimer += dt;
+                int replanStride = (_mpcLastBestCrashTime < 2.2f || (_mpcCachedNearestHazardDist < 42f && telemetry.AglUnits < 16f)) ? 3 : 6;
+                if ((_mpcTickCounter % replanStride) != 0)
+                {
+                    Powerup heldEarly = (_playerPowerups != null) ? _playerPowerups.current : null;
+                    string heldLabelEarly = heldEarly != null ? FormatPowerupLabel(heldEarly.type) : string.Empty;
+                    if (heldEarly != _lastHeldPowerup) { _lastHeldPowerup = heldEarly; _heldPowerupTimer = 0f; }
+                    else if (heldEarly != null) { _heldPowerupTimer += dt; }
+
+                    StepMpcPlanner(
+                        player, telemetry, pos, vel, fwd, right, frameUp,
+                        speed, maxSpd, speedFrac, lookahead,
+                        _mpcCachedHasSpline, _mpcCachedSplineCount, _mpcCachedCorridorTarget, _mpcCachedFarCorridorTarget,
+                        _mpcCachedLateralOffset, _mpcCachedCorridorDist, _mpcCachedCorridorDir,
+                        hasTimer, remainingTime, timeUrgency, urgentTime,
+                        _mpcCachedHazardCount, _mpcCachedNearestHazardDist,
+                        _mpcCachedPowerupCount, heldEarly, heldLabelEarly,
+                        _mpcCachedHasTargetPowerup, _mpcCachedTargetPowerupPos, _mpcCachedTargetPowerupDist, _mpcCachedTargetPowerupLabel,
+                        _mpcCachedTargetPowerupYawDeg, _mpcCachedTargetPowerupPitchDeg,
+                        _mpcCachedHasTargetGem, _mpcCachedTargetGemPos, _mpcCachedTargetGemDist,
+                        _mpcCachedVisibleGemCount, _mpcCachedTargetStreamCount, _mpcCachedTotalTimeGemsAhead,
+                        _mpcCachedTargetGemYawDeg, _mpcCachedTargetGemPitchDeg,
+                        mask, trs, dt, false);
+                    return;
+                }
+            }
 
             // 1. Long-horizon Dreamteck level spline corridor (48 waypoints x 18u = ~864u ahead for 10s MPC!)
             int splineCount = SampleCorridorAhead(player, pos, fwd, 18f, out bool hasSpline);
@@ -704,6 +782,37 @@ namespace LifeslideGPWS
             // 4b. 10-second Physics-Simulation MPC Rollout Planner (default!)
             if (_config.ApUseMpcPlanner.Value)
             {
+                _mpcCachedHasSpline = hasSpline;
+                _mpcCachedSplineCount = splineCount;
+                _mpcCachedCorridorTarget = corridorTarget;
+                _mpcCachedFarCorridorTarget = farCorridorTarget;
+                _mpcCachedLateralOffset = lateralOffset;
+                _mpcCachedCorridorDist = corridorDist;
+                _mpcCachedCorridorDir = corridorDir;
+                _mpcCachedHazardCount = hazardCount;
+                _mpcCachedNearestHazardDist = nearestHazardDist;
+                _mpcCachedPowerupCount = powerupCount;
+                _mpcCachedHasTargetPowerup = hasTargetPowerup;
+                _mpcCachedTargetPowerupPos = targetPowerupPos;
+                _mpcCachedTargetPowerupDist = targetPowerupDist;
+                _mpcCachedTargetPowerupLabel = targetPowerupLabel;
+                _mpcCachedTargetPowerupYawDeg = targetPowerupYawDeg;
+                _mpcCachedTargetPowerupPitchDeg = targetPowerupPitchDeg;
+                _mpcCachedHasTargetGem = hasTargetGem;
+                _mpcCachedTargetGemPos = targetGemPos;
+                _mpcCachedTargetGemDist = targetGemDist;
+                _mpcCachedVisibleGemCount = visibleGemCount;
+                _mpcCachedTargetStreamCount = targetStreamCount;
+                _mpcCachedTotalTimeGemsAhead = totalTimeGemsAhead;
+                _mpcCachedTargetGemYawDeg = targetGemYawDeg;
+                _mpcCachedTargetGemPitchDeg = targetGemPitchDeg;
+
+                if (!_mpcHasValidPlan)
+                {
+                    _mpcTickCounter++;
+                    _mpcCommitTimer += dt;
+                }
+
                 StepMpcPlanner(
                     player, telemetry, pos, vel, fwd, right, frameUp,
                     speed, maxSpd, speedFrac, lookahead,
@@ -717,7 +826,7 @@ namespace LifeslideGPWS
                     hasTargetGem, targetGemPos, targetGemDist,
                     visibleGemCount, targetStreamCount, totalTimeGemsAhead,
                     targetGemYawDeg, targetGemPitchDeg,
-                    mask, trs, dt);
+                    mask, trs, dt, true);
                 return;
             }
 
@@ -1317,13 +1426,13 @@ namespace LifeslideGPWS
             switch (held.type)
             {
                 case Powerup.PowerupType.Will:
-                    // Green accelerate item: fire promptly when clear for a big free speed & time-margin boost!
-                    if (centerClearance >= 0.30f && (!emergencyMode || _heldPowerupTimer >= 0.3f))
+                    // Green accelerate item: fire IMMEDIATELY when slow (instant stall rescue!) or promptly when clear.
+                    if (speedFrac < 0.72f || (centerClearance >= 0.25f && (!emergencyMode || _heldPowerupTimer >= 0.2f)))
                         shouldUse = true;
                     break;
-                case Powerup.PowerupType.Leap:
-                    // Upward leap: fire when low & descending, blocked ahead, or slow
-                    if ((agl < 6.5f && velY < -3f) || emergencyMode || speedFrac < 0.48f || hazardAhead || _heldPowerupTimer >= 5.0f)
+                    case Powerup.PowerupType.Leap:
+                    // Upward leap: fire when low & descending, blocked ahead, slow, or held > 3.5s
+                    if ((agl < 6.5f && velY < -3f) || emergencyMode || speedFrac < 0.50f || hazardAhead || _heldPowerupTimer >= 3.5f)
                         shouldUse = true;
                     break;
                 case Powerup.PowerupType.Knowledge:
@@ -1577,7 +1686,8 @@ namespace LifeslideGPWS
                 }
                 if (insidePlantCore) continue;
                 float lat = Mathf.Abs(Vector3.Dot(wp - splineAnchor, splineRight));
-                if (lat > maxLat) continue;
+                if (dist < 65f && lat > maxLat) continue;
+                if (dist >= 65f && lat > maxLat * 2.0f) continue;
 
                 // Check line of sight with a thin center ray stopping 6u short of the orb
                 // (avoids false-rejecting low-hovering WILL+ orbs due to ground slope beneath the orb!)
@@ -1622,17 +1732,18 @@ namespace LifeslideGPWS
 
         private void RefreshWorldReferences(PlayerController player, float dt)
         {
+            // Staggered low-frequency scene scans (avoids frame spikes from FindObjectsOfType!)
             _gemRefreshTimer -= dt;
             if (_gemRefreshTimer <= 0f)
             {
-                _gemRefreshTimer = 0.25f;
+                _gemRefreshTimer = 0.75f;
                 _cachedGemGroups = UnityEngine.Object.FindObjectsOfType<Gems>();
             }
 
             _hazardRefreshTimer -= dt;
             if (_hazardRefreshTimer <= 0f)
             {
-                _hazardRefreshTimer = 0.30f;
+                _hazardRefreshTimer = 0.90f;
                 _cachedPlants = UnityEngine.Object.FindObjectsOfType<CarnivorousPlant>();
                 _cachedDamageAreas = UnityEngine.Object.FindObjectsOfType<DamageArea>();
             }
@@ -1640,7 +1751,7 @@ namespace LifeslideGPWS
             _powerupRefreshTimer -= dt;
             if (_powerupRefreshTimer <= 0f)
             {
-                _powerupRefreshTimer = 0.35f;
+                _powerupRefreshTimer = 0.90f;
                 _cachedPowerups = UnityEngine.Object.FindObjectsOfType<Powerup>();
             }
 
@@ -1731,7 +1842,8 @@ namespace LifeslideGPWS
                     if (fwdDot < minCosAngle) continue;
                     if (dir.y > maxClimbY) continue; // Don't climb steeply and stall for a high gem!
                     float lat = Mathf.Abs(Vector3.Dot(worldPos - splineAnchor, splineRight));
-                    if (lat > maxLat) continue;
+                    if (dist < 65f && lat > maxLat) continue;
+                    if (dist >= 65f && lat > maxLat * 2.0f) continue;
 
                     float projAhead = Vector3.Dot(toGem, fwd);
                     _streamSortBuf.Add(new KeyValuePair<float, Vector3>(projAhead, worldPos));
@@ -2302,22 +2414,22 @@ namespace LifeslideGPWS
             float targetGemPitchDeg,
             int mask,
             Transform trs,
-            float dt)
+            float dt,
+            bool doReplan)
         {
             float horizon = Mathf.Clamp(_config.ApMpcHorizonSeconds.Value, 3.0f, 14.0f);
             float dtNear = Mathf.Clamp(_config.ApMpcSimDtNear.Value, 0.04f, 0.14f);
             float curAgl = telemetry.HasGroundBelow ? telemetry.AglUnits : 99f;
+            _mpcRemainingTime = hasTimer ? remainingTime : 99f;
 
-            // Replan at ~25 Hz (every 2nd FixedUpdate), OR every single physics tick when a crash is within 3.5s!
-            _mpcTickCounter++;
-            bool forceReplan = !_mpcHasValidPlan || (_mpcLastBestCrashTime < 3.5f) || (curAgl < 8.0f) || (_mpcTickCounter % 2 == 1);
-
-            if (forceReplan)
+            if (doReplan)
             {
-                // Pre-sample floor elevation along spline (every 2nd waypoint, interpolate odd)
+                float tStart = Time.realtimeSinceStartup;
+                // Pre-sample floor elevation along spline (every 4th waypoint, linearly interpolate in between -> 2x fewer rays)
                 if (hasSpline && splineCount >= 2)
                 {
-                    for (int i = 0; i < splineCount; i += 2)
+                    int lastSampleIdx = 0;
+                    for (int i = 0; i < splineCount; i += 4)
                     {
                         Vector3 sp = _splinePoints[i];
                         float d;
@@ -2325,12 +2437,18 @@ namespace LifeslideGPWS
                             _splineFloorY[i] = (sp.y + 22f) - d;
                         else
                             _splineFloorY[i] = sp.y - 6f;
+                        if (i > lastSampleIdx)
+                        {
+                            float y0 = _splineFloorY[lastSampleIdx];
+                            float y1 = _splineFloorY[i];
+                            int span = i - lastSampleIdx;
+                            for (int k = 1; k < span; k++)
+                                _splineFloorY[lastSampleIdx + k] = Mathf.Lerp(y0, y1, k / (float)span);
+                        }
+                        lastSampleIdx = i;
                     }
-                    for (int i = 1; i < splineCount; i += 2)
-                    {
-                        int next = Mathf.Min(i + 1, splineCount - 1);
-                        _splineFloorY[i] = 0.5f * (_splineFloorY[i - 1] + _splineFloorY[next]);
-                    }
+                    for (int i = lastSampleIdx + 1; i < splineCount; i++)
+                        _splineFloorY[i] = _splineFloorY[lastSampleIdx];
                 }
 
                 // Pre-collect flat lists of Time gems & Powerups out to ~680u for zero-alloc pickup simulation
@@ -2346,6 +2464,7 @@ namespace LifeslideGPWS
                 MpcPhysicsParams physParams;
                 MpcPhysicsState initState;
                 MpcPhysicsSim.CaptureLiveState(player, out physParams, out initState);
+                _mpcMaxSpd = Mathf.Max(15f, physParams.MaxSpeed);
                 if (!_mpcLoggedParams)
                 {
                     _mpcLoggedParams = true;
@@ -2366,7 +2485,6 @@ namespace LifeslideGPWS
                     ? player.avgGroundHit.normal
                     : Vector3.up;
 
-                float gemValue = Mathf.Lerp(2.8f, 9.5f, timeUrgency);
                 Vector2 prevCmd = _lastCommand;
                 int bestIdx = 1;
                 float bestScore = -999999f;
@@ -2381,11 +2499,16 @@ namespace LifeslideGPWS
                     res.Crashed = false;
                     res.CrashTime = horizon;
                     res.CrashPos = pos;
+                    res.CrashNormal = Vector3.up;
+                    res.CrashDir = fwd;
                     res.HitHazard = false;
                     res.HazardTime = horizon;
                     res.GemsPredicted = 0;
                     res.PowerupsPredicted = 0;
                     res.CollectedWill = false;
+                    res.MinWillDist = 999f;
+                    res.WillCollectChance = 0f;
+                    res.GemProxScore = 0f;
                     res.ProgressUnits = 0f;
                     res.AvgSpeed = speed;
                     res.EndSpeed = speed;
@@ -2411,17 +2534,19 @@ namespace LifeslideGPWS
                     float sumSpeed = 0f;
                     int stepCount = 0;
                     float stallPenalty = 0f;
+                    float energyLossPenalty = 0f;
                     float latPenalty = 0f;
                     float altPenalty = 0f;
+                    float initSpeedSim = initState.Vel.magnitude;
                     float startArc = hasSpline ? _splineArcDist[0] : 0f;
                     float maxArc = startArc;
                     bool firstCmdSet = false;
                     float nextRecordT = 0.24f;
                     float lastGroundRayArc = -50f;
                     float distSinceStart = 0f;
-                    bool seekGemActive = (spec.Mode == 2) && hasTargetGem;
-                    int gemStreamCursor = 0;
-                    bool seekPwrActive = (spec.Mode == 3) && hasTargetPowerup;
+                    bool seekGemActive = (spec.Mode == 2) && (_simGemCount > 0);
+                    bool seekGemClusterActive = (spec.Mode == 6) && (_simGemCount > 0);
+                    bool seekPwrActive = (spec.Mode == 3) && (_simPwrCount > 0);
 
                     if (res.Points != null && res.Times != null)
                     {
@@ -2433,7 +2558,7 @@ namespace LifeslideGPWS
                     // Roll out physics to horizon (10s)
                     while (t < horizon && !res.Crashed)
                     {
-                        float simDt = (t < 2.0f) ? dtNear : ((t < 5.0f) ? 0.14f : 0.22f);
+                        float simDt = (t < 1.2f) ? Mathf.Max(0.075f, dtNear) : ((t < 3.0f) ? 0.14f : ((t < 6.0f) ? 0.20f : 0.28f));
                         if (t + simDt > horizon) simDt = horizon - t;
 
                         // Choose control input for this step (full [-1, 1] authority!)
@@ -2454,42 +2579,52 @@ namespace LifeslideGPWS
                         {
                             cmd = spec.Stage2Cmd;
                         }
-                        else if (seekGemActive)
+                        else if (seekGemActive && t < 3.2f)
                         {
-                            // Chain sequentially down the full visible yellow Time gem stream!
-                            Vector3 gTgt = targetGemPos;
-                            if (targetStreamCount > 0)
+                            // Grab the nearest reachable yellow Time ribbon (~150u), then return smoothly to the spline!
+                            Vector3 gTgt;
+                            if (FindNextSimGem(ref sim, stamp, hazardCount, false, out gTgt))
                             {
-                                while (gemStreamCursor < targetStreamCount)
+                                // Bias +0.6u above gem center (still deep inside _collectRange=3.60u!) to skim cleanly over bumps
+                                gTgt.y += 0.6f;
+                                cmd = ComputeMpcBodySteer(ref sim, gTgt, 0.042f, 0.040f);
+                                if (hasSpline)
                                 {
-                                    Vector3 gp = _targetStreamPoints[gemStreamCursor];
-                                    Vector3 toG = gp - sim.Pos;
-                                    if (toG.sqrMagnitude < 25f || Vector3.Dot(toG, sim.Rot * Vector3.forward) < 1.5f)
-                                        gemStreamCursor++;
-                                    else
-                                        break;
+                                    float simAgl = sim.Pos.y - _splineFloorY[splineCursor];
+                                    if (simAgl < 14f && cmd.y > 0.52f) cmd.y = 0.52f;
+                                    // Don't nose-dive steeper than ~-8 deg when already low (< 10u) — slice flat down the ribbon!
+                                    if (simAgl < 10f && (sim.Rot * Vector3.forward).y < -0.14f && cmd.y > 0f) cmd.y = 0f;
                                 }
-                                if (gemStreamCursor < targetStreamCount)
-                                    gTgt = _targetStreamPoints[gemStreamCursor];
-                                else
-                                    seekGemActive = false;
                             }
                             else
-                            {
-                                if (Vector3.Dot(targetGemPos - sim.Pos, sim.Rot * Vector3.forward) < 1.5f || (targetGemPos - sim.Pos).sqrMagnitude < 20f)
-                                    seekGemActive = false;
-                            }
-                            cmd = seekGemActive
-                                ? ComputeMpcBodySteer(ref sim, gTgt, 0.048f, 0.046f)
-                                : ComputeSplineFollowSteer(ref sim, hasSpline, splineCount, ref splineCursor, spec.FollowLat, spec.FollowAlt);
+                                cmd = ComputeSplineFollowSteer(ref sim, hasSpline, splineCount, ref splineCursor, spec.FollowLat, spec.FollowAlt);
                         }
-                        else if (seekPwrActive)
+                        else if (seekGemClusterActive && t < 4.2f)
                         {
-                            if (Vector3.Dot(targetPowerupPos - sim.Pos, sim.Rot * Vector3.forward) < 1.5f || (targetPowerupPos - sim.Pos).sqrMagnitude < 16f)
-                                seekPwrActive = false;
-                            cmd = seekPwrActive
-                                ? ComputeMpcBodySteer(ref sim, targetPowerupPos, 0.046f, 0.044f)
-                                : ComputeSplineFollowSteer(ref sim, hasSpline, splineCount, ref splineCursor, spec.FollowLat, spec.FollowAlt);
+                            // Steer toward the densest upcoming Time cluster (~200u), then return smoothly to the spline!
+                            Vector3 gTgt;
+                            if (FindNextSimGem(ref sim, stamp, hazardCount, true, out gTgt))
+                            {
+                                gTgt.y += 0.6f;
+                                cmd = ComputeMpcBodySteer(ref sim, gTgt, 0.042f, 0.040f);
+                                if (hasSpline)
+                                {
+                                    float simAgl = sim.Pos.y - _splineFloorY[splineCursor];
+                                    if (simAgl < 14f && cmd.y > 0.52f) cmd.y = 0.52f;
+                                    if (simAgl < 10f && (sim.Rot * Vector3.forward).y < -0.14f && cmd.y > 0f) cmd.y = 0f;
+                                }
+                            }
+                            else
+                                cmd = ComputeSplineFollowSteer(ref sim, hasSpline, splineCount, ref splineCursor, spec.FollowLat, spec.FollowAlt);
+                        }
+                        else if (seekPwrActive && t < 3.8f)
+                        {
+                            // Hunt reachable powerups (~180u, prioritizing WILL+), then return smoothly to the spline!
+                            Vector3 pTgt;
+                            if (FindNextSimPowerup(ref sim, stamp, hazardCount, out pTgt))
+                                cmd = ComputeMpcBodySteer(ref sim, pTgt, 0.044f, 0.042f);
+                            else
+                                cmd = ComputeSplineFollowSteer(ref sim, hasSpline, splineCount, ref splineCursor, spec.FollowLat, spec.FollowAlt);
                         }
                         else
                         {
@@ -2514,22 +2649,36 @@ namespace LifeslideGPWS
                         float stepMove = (sim.Pos - prevPos).magnitude;
                         distSinceStart += stepMove;
                         float curSpd = sim.Vel.magnitude;
+                        float spdFracSim = curSpd / Mathf.Max(10f, physParams.MaxSpeed);
                         sumSpeed += curSpd;
                         stepCount++;
                         if (curSpd < res.MinSpeed) res.MinSpeed = curSpd;
-                        if (curSpd < 40f)
-                            stallPenalty += (40f - curSpd) * simDt * (t < 2.2f ? 1.10f : 0.65f);
-                        // Anti pitch-pump & low-energy stall guard: heavily penalize nose-up when below cruise speed
-                        // (especially in the immediate first 1.8s so receding-horizon MPC won't pitch-pump forever!)
+                        if (spdFracSim < 0.58f)
+                            stallPenalty += (0.58f - spdFracSim) * 70f * simDt * (t < 2.2f ? 1.10f : 0.65f);
+                        // Anti pitch-pump & low-energy stall guard: heavily penalize nose-up when below cruise speed fraction
+                        // (plane-agnostic: works identically for 35 u/s starter planes and 70+ u/s fastest planes!)
                         Vector3 simFwdNow = sim.Rot * Vector3.forward;
-                        if (curSpd < 52f && simFwdNow.y > 0.08f)
+                        if (spdFracSim < 0.78f && simFwdNow.y > 0.08f)
                         {
-                            float wNow = (t < 1.8f) ? 3.2f : 1.35f;
-                            stallPenalty += (52f - curSpd) * (simFwdNow.y - 0.08f) * simDt * wNow;
+                            float wNow = (t < 1.8f) ? 3.8f : 2.15f;
+                            stallPenalty += (0.78f - spdFracSim) * 70f * (simFwdNow.y - 0.08f) * simDt * wNow;
+                            // Steep nose-up (> ~16 deg) below 78% maxSpeed rapidly drains energy into a stall
+                            if (simFwdNow.y > 0.28f)
+                                stallPenalty += (0.82f - spdFracSim) * 95f * (simFwdNow.y - 0.28f) * simDt * (t < 2.0f ? 2.4f : 1.4f);
                         }
-                        // Strong extra penalty for climbing while already slow (speed < 34 u/s)
-                        if (curSpd < 34f && cmd.y < -0.10f && t < 1.0f)
-                            stallPenalty += (34f - curSpd) * (-cmd.y) * simDt * 3.8f;
+                        // Strong extra penalty for climbing while already slow (< 50% maxSpeed)
+                        if (spdFracSim < 0.50f && cmd.y < -0.10f && t < 1.0f)
+                            stallPenalty += (0.50f - spdFracSim) * 70f * (-cmd.y) * simDt * 3.8f;
+                        // Directly discourage actions that lose airspeed / kinetic energy (climb & heavy turn drag)
+                        if (curSpd < initSpeedSim)
+                        {
+                            float dropFrac = (initSpeedSim - curSpd) / Mathf.Max(10f, physParams.MaxSpeed);
+                            energyLossPenalty += dropFrac * 70f * simDt * (t < 2.2f ? 1.45f : 0.75f);
+                        }
+                        if (t < 2.0f && cmd.y < -0.15f && spdFracSim < 0.88f)
+                            energyLossPenalty += (-cmd.y - 0.15f) * (1.05f - spdFracSim) * 32f * simDt;
+                        if (t < 1.5f && Mathf.Abs(cmd.x) > 0.55f && spdFracSim < 0.76f)
+                            energyLossPenalty += (Mathf.Abs(cmd.x) - 0.55f) * (0.90f - spdFracSim) * 18f * simDt;
 
                         // Update spline cursor & approximate ground height for cushion
                         float curLat = 0f;
@@ -2562,14 +2711,19 @@ namespace LifeslideGPWS
 
                         // Refresh ground distance for aerodynamic cushion cheaply (skip far rays unless close to floor)
                         float estAgl = sim.Pos.y - approxFloorY;
-                        // Keep plane in the productive 6.5..34u canyon band (allows SOAR-32 / HIGH-24 when genuinely helpful!)
-                        if (estAgl > 34f)
-                            altPenalty += (estAgl - 34f) * simDt * 0.75f;
-                        else if (estAgl < 6.8f && !res.CollectedWill && !(spec.Mode == 3 && seekPwrActive))
+                        // Keep plane in the productive canyon band; discourage soaring high when low on time!
+                        bool chasingItemLow = (spec.Mode == 2 || spec.Mode == 3 || spec.Mode == 6) && (res.GemsPredicted > 0 || res.GemProxScore > 1.2f || res.PowerupsPredicted > 0 || res.MinWillDist < 18f || seekPwrActive);
+                        float ceilH = (remainingTime < 15f) ? 16.5f : ((remainingTime < 32f) ? 24f : 27f);
+                        float ceilW = (remainingTime < 15f) ? 3.20f : ((remainingTime < 32f) ? 1.65f : 0.85f);
+                        if (estAgl > ceilH)
+                            altPenalty += (estAgl - ceilH) * simDt * ceilW;
+                        else if (estAgl < 6.8f && !res.CollectedWill && !chasingItemLow)
                             altPenalty += (6.8f - estAgl) * simDt * (estAgl < 3.5f ? 8.5f : 3.2f);
+                        else if (estAgl < 2.6f)
+                            altPenalty += (2.6f - estAgl) * simDt * 10.0f;
                         else if (estAgl < 4.5f && sim.Vel.y < -4f)
                             altPenalty += (4.5f - estAgl) * simDt * 5.0f;
-                        if (t < 3.5f && estAgl < physParams.CushionHeight + 12f && (distSinceStart - lastGroundRayArc) > 22f)
+                        if (t < 2.0f && estAgl < physParams.CushionHeight + 12f && (distSinceStart - lastGroundRayArc) > 26f)
                         {
                             lastGroundRayArc = distSinceStart;
                             float gd;
@@ -2593,15 +2747,18 @@ namespace LifeslideGPWS
                             groundNormal = Vector3.up;
                         }
 
-                        // Check predicted collectibles AND hazards every physics step (pure math, zero raycasts!)
-                        CheckSimCollectibles(prevPos, sim.Pos, stamp, ref res, ref sim, physParams.MaxSpeed);
+                        // Check predicted collectibles (only within 6.5s) AND hazards every physics step (pure math, zero raycasts!)
+                        if (t < 6.5f)
+                            CheckSimCollectibles(prevPos, sim.Pos, stamp, ref res, ref sim, physParams.MaxSpeed);
                         if (hazardCount > 0)
                         {
                             for (int hi = 0; hi < hazardCount; hi++)
                             {
                                 HazardInfo hz = _hazards[hi];
+                                float hzPad = hz.Radius * 1.2f;
+                                if (Mathf.Abs(hz.Center.x - sim.Pos.x) > hzPad + 16f || Mathf.Abs(hz.Center.z - sim.Pos.z) > hzPad + 16f) continue;
                                 float dSq = PointToSegmentDistSq(hz.Center, prevPos, sim.Pos);
-                                if (dSq > hz.Radius * hz.Radius * 1.44f) continue;
+                                if (dSq > hzPad * hzPad) continue;
                                 float d = Mathf.Sqrt(dSq);
                                 float clr = d - hz.Radius;
                                 if (clr < res.MinClearanceDist) res.MinClearanceDist = clr;
@@ -2609,16 +2766,17 @@ namespace LifeslideGPWS
                                 {
                                     float penFrac = 1f - (d / hz.Radius);
                                     float nearBoost = Mathf.Lerp(1.45f, 0.50f, Mathf.Clamp01(t / horizon));
-                                    if (hz.IsPlant && d < 12.0f)
+                                    if (hz.IsPlant && d < 12.5f)
                                     {
                                         if (!res.HitHazard) { res.HitHazard = true; res.HazardTime = t; }
-                                        res.HazardPenalty = Mathf.Max(res.HazardPenalty, 155f * nearBoost);
+                                        // One CarnivorousPlant bite costs -12.0s (~26 Time gems!) — strongly avoid!
+                                        res.HazardPenalty = Mathf.Max(res.HazardPenalty, 210f * nearBoost);
                                     }
                                     else
                                     {
-                                        float soft = (hz.IsPlant ? 38f : 24f) * (penFrac * penFrac) * nearBoost;
+                                        float soft = (hz.IsPlant ? 42f : 22f) * (penFrac * penFrac) * nearBoost;
                                         if (soft > res.HazardPenalty) res.HazardPenalty = soft;
-                                        if (hz.IsPlant && d < hz.Radius * 0.68f && !res.HitHazard)
+                                        if (hz.IsPlant && d < hz.Radius * 0.72f && !res.HitHazard)
                                         {
                                             res.HitHazard = true;
                                             res.HazardTime = t;
@@ -2629,8 +2787,10 @@ namespace LifeslideGPWS
                         }
 
                         // Terrain/Obstacle collision check at adaptive distance checkpoints (fast & seam-safe!)
-                        float castInterval = (t < 1.8f) ? 8.5f : ((t < 4.5f) ? 20f : 38f);
-                        float castRadius = (t < 1.8f) ? 2.55f : ((t < 4.5f) ? 2.15f : 1.95f);
+                        // Use 1.65u near radius (3.3u dia) instead of 2.85u (5.7u dia!) so 3.5-5u AGL Time ribbons
+                        // stop false-crashing into flat terrain underneath while walls/trunks remain safely buffered!
+                        float castInterval = (t < 2.0f) ? 8.0f : ((t < 4.5f) ? 18f : 38f);
+                        float castRadius = (t < 2.0f) ? 1.65f : ((t < 4.5f) ? 1.55f : 1.45f);
                         Vector3 segVec = sim.Pos - lastCastPos;
                         float segLen = segVec.magnitude;
                         if (segLen >= castInterval || t >= horizon - 0.001f)
@@ -2646,6 +2806,8 @@ namespace LifeslideGPWS
                                     res.Crashed = true;
                                     res.CrashTime = t - simDt * 0.5f;
                                     res.CrashPos = lastCastPos + segDir * (startPad + hitDist);
+                                    res.CrashNormal = _lastHitNormal;
+                                    res.CrashDir = segDir;
                                     res.MinClearanceDist = 0f;
                                     if (res.PointCount < MaxMpcSamples)
                                     {
@@ -2689,26 +2851,108 @@ namespace LifeslideGPWS
                     {
                         float remFrac = Mathf.Clamp01(1f - res.CrashTime / horizon);
                         survScore = -340f * Mathf.Pow(remFrac, 1.75f) - 18f;
+                        // Strongly penalize nose-first impacts into walls/rocks so glancing turns beat head-on dives!
+                        if (res.CrashTime < 2.4f)
+                        {
+                            float headOn = Mathf.Clamp01(-Vector3.Dot(res.CrashDir, res.CrashNormal));
+                            survScore -= headOn * 36f * (1f - res.CrashTime / 2.4f);
+                        }
+                        // Don't let distant (> 4.0s = ~190u!) crashes stop item seekers from grabbing reachable gems/WILL+!
+                        else if (res.CrashTime >= 4.0f && (res.CollectedWill || (remainingTime < 22f && res.GemsPredicted >= 3)))
+                        {
+                            survScore *= 0.35f;
+                        }
                     }
                     else
                     {
                         survScore = 24f;
                     }
                     float progScore = res.ProgressUnits * 0.36f;
-                    float minSpdPen = (res.MinSpeed < 38f) ? ((38f - res.MinSpeed) * 2.8f) : 0f;
-                    float energyScore = res.AvgSpeed * 0.90f + res.EndSpeed * 0.45f - stallPenalty - minSpdPen;
-                    float itemScore = res.GemsPredicted * (gemValue * (remainingTime < 28f ? 3.2f : (remainingTime < 42f ? 2.4f : 1.65f)));
-                    if (res.CollectedWill) itemScore += 110f;
+                    float minSpdThresh = physParams.MaxSpeed * 0.54f;
+                    float minSpdPen = (res.MinSpeed < minSpdThresh) ? ((minSpdThresh - res.MinSpeed) * 2.8f) : 0f;
+                    float energyScale = 70f / Mathf.Max(20f, physParams.MaxSpeed);
+                    // Possibility to collect green WILL+ acceleration item cancels out speed loss penalty!
+                    // Exact pickup = 100% cancel; near-miss (5.4u .. 19u) = proportional cancel up to 85%.
+                    // Crash-gated so imminent collisions (< 2.8s) never use WILL+ to mask speed loss.
+                    float willChance = 0f;
+                    if (res.CollectedWill)
+                    {
+                        willChance = 1.0f;
+                    }
+                    else if (res.MinWillDist < 19.0f)
+                    {
+                        willChance = Mathf.Clamp01(Mathf.InverseLerp(19.0f, 5.4f, res.MinWillDist)) * 0.85f;
+                    }
+                    if (res.Crashed && res.CrashTime < 2.8f)
+                        willChance *= Mathf.Clamp01((res.CrashTime - 1.0f) / 1.8f);
+                    res.WillCollectChance = willChance;
+
+                    float spdLossScale = 1.0f - willChance;
+                    float netSpdDrop = Mathf.Max(0f, initSpeedSim - res.EndSpeed) + Mathf.Max(0f, initSpeedSim - res.AvgSpeed) * 1.25f;
+                    // Keep physical stall / min-speed guards active so chasing WILL+ never pitches up into a stall!
+                    // Only the speed-loss penalty (energyLossPenalty & netSpdDrop) is cancelled out by WILL+ pickup chance.
+                    float effEnergyLossPen = energyLossPenalty * spdLossScale;
+                    float energyScore = (res.AvgSpeed * 1.45f + res.EndSpeed * 0.70f - netSpdDrop * 1.65f * spdLossScale) * energyScale - stallPenalty - effEnergyLossPen - minSpdPen;
+                    // Don't let AvgSpeed / Progress let a 0.7s head-on dive outscore a 0.7s glancing escape turn!
+                    if (res.Crashed && res.CrashTime < 2.2f)
+                    {
+                        float survScale = Mathf.Clamp01(res.CrashTime / 2.2f);
+                        if (energyScore > 0f) energyScore *= survScale;
+                        progScore *= survScale;
+                    }
+                    // Smoothly escalate yellow Time particle reward as clock runs down;
+                    // below 12s remaining, running out of time IS guaranteed failure so chase ribbons aggressively!
+                    float gemUnitVal;
+                    float gemCap;
+                    if (remainingTime < 12f)
+                    {
+                        float crit = Mathf.Clamp01(Mathf.InverseLerp(12f, 2f, remainingTime));
+                        gemUnitVal = Mathf.Lerp(26f, 42f, crit);
+                        gemCap = 480f;
+                    }
+                    else if (remainingTime < 22f)
+                    {
+                        float urg = Mathf.Clamp01(Mathf.InverseLerp(22f, 12f, remainingTime));
+                        gemUnitVal = Mathf.Lerp(16f, 26f, urg);
+                        gemCap = 360f;
+                    }
+                    else if (remainingTime < 38f)
+                    {
+                        float warm = Mathf.Clamp01(Mathf.InverseLerp(38f, 22f, remainingTime));
+                        gemUnitVal = Mathf.Lerp(7.5f, 16f, warm);
+                        gemCap = 280f;
+                    }
+                    else
+                    {
+                        gemUnitVal = Mathf.Lerp(3.5f, 7.5f, timeUrgency);
+                        gemCap = 200f;
+                    }
+                    float itemScore = Mathf.Min(gemCap, res.GemsPredicted * gemUnitVal);
+                    // Soft proximity shaping bonus for near-missed yellow Time gems (gives smooth gradient to pull toward ribbons!)
+                    float proxBonus = Mathf.Min(60f, res.GemProxScore * Mathf.Lerp(2.0f, 5.5f, timeUrgency));
+                    itemScore += proxBonus;
+                    if (res.CollectedWill) itemScore += 145f;
+                    else if (willChance > 0.05f) itemScore += willChance * 72f;
                     int otherPwr = res.PowerupsPredicted - (res.CollectedWill ? 1 : 0);
                     if (otherPwr > 0) itemScore += otherPwr * 30f;
-                    float effortPenalty = res.FirstCmd.sqrMagnitude * 0.65f; // Tiny tie-breaker ONLY (never limits crisp turns!)
+                    // Never let high gem/item rewards mask an imminent crash (< 3.0s) or a stalling dive-out (< 38% maxSpeed)!
+                    if (res.Crashed && res.CrashTime < 3.0f)
+                        itemScore *= Mathf.Clamp01((res.CrashTime - 1.2f) / 1.8f);
+                    float minSpdRatio = res.MinSpeed / Mathf.Max(10f, physParams.MaxSpeed);
+                    if (minSpdRatio < 0.42f && !res.CollectedWill)
+                        itemScore *= Mathf.Clamp01((minSpdRatio - 0.22f) / 0.20f);
+                    float effortPenalty = res.FirstCmd.sqrMagnitude * 1.85f; // Mild anti-whip tie-breaker (full authority still available!)
                     float stabBonus = res.Crashed ? 0f : spec.StabilityBonus;
 
+                    float effHazPen = res.HazardPenalty;
+                    // When critical on time (< 14s), never abandon a 5+ gem cluster over a distant soft bubble (still respect biting plants!)
+                    if (remainingTime < 14f && res.GemsPredicted >= 5 && !res.HitHazard)
+                        effHazPen *= 0.40f;
                     res.SurvivalScore = survScore;
                     res.ProgressScore = progScore;
                     res.EnergyScore = energyScore;
                     res.ItemScore = itemScore;
-                    res.TotalScore = survScore + progScore + energyScore + itemScore + stabBonus - res.HazardPenalty - latPenalty - altPenalty - effortPenalty;
+                    res.TotalScore = survScore + progScore + energyScore + itemScore + stabBonus - effHazPen - latPenalty - altPenalty - effortPenalty;
 
                     if (spec.Mode == 3)
                     {
@@ -2740,11 +2984,36 @@ namespace LifeslideGPWS
                     _mpcRankedIndices[j + 1] = key;
                 }
 
-                _mpcPlans[bestIdx].IsBest = true;
-                _mpcBestIdx = bestIdx;
-                _mpcBestCmd = _mpcPlans[bestIdx].FirstCmd;
-                _mpcLastBestCrashTime = _mpcPlans[bestIdx].CrashTime;
+                // Hysteresis + minimum commit hold: prevents flipping between nearly-tied plans 50x/sec
+                // while still allowing IMMEDIATE emergency takeover for imminent crashes or plant bites!
+                int chosenIdx = bestIdx;
+                if (_mpcHasValidPlan && _mpcCommittedIdx >= 0 && _mpcCommittedIdx < MaxMpcPlans && _mpcCommittedIdx != bestIdx)
+                {
+                    MpcPlanResult cur = _mpcPlans[_mpcCommittedIdx];
+                    MpcPlanResult chal = _mpcPlans[bestIdx];
+                    bool curDanger = (cur.Crashed && cur.CrashTime < 2.2f)
+                                  || (cur.HitHazard && cur.HazardTime < 2.2f && !chal.HitHazard);
+                    bool bigGemGrab = (remainingTime < 34f) && (!chal.Crashed || chal.CrashTime >= 3.5f) && (chal.GemsPredicted >= cur.GemsPredicted + 5);
+                    float margin = (_mpcCommitTimer < 0.45f)
+                        ? (cur.Crashed ? 28f : ((cur.GemsPredicted >= 10 && chal.GemsPredicted < cur.GemsPredicted) ? 95f : 55f))
+                        : 18f;
+                    if (!curDanger && !bigGemGrab && (chal.TotalScore - cur.TotalScore) < margin)
+                        chosenIdx = _mpcCommittedIdx;
+                }
+                if (chosenIdx != _mpcCommittedIdx || !_mpcHasValidPlan)
+                {
+                    _mpcCommittedIdx = chosenIdx;
+                    _mpcCommitTimer = 0f;
+                }
+
+                // Clear any stale IsBest flags and mark the committed winner
+                for (int i = 0; i < MaxMpcPlans; i++)
+                    _mpcPlans[i].IsBest = (i == chosenIdx);
+                _mpcBestIdx = chosenIdx;
+                _mpcBestCmd = _mpcPlans[chosenIdx].FirstCmd;
+                _mpcLastBestCrashTime = _mpcPlans[chosenIdx].CrashTime;
                 _mpcHasValidPlan = true;
+                _mpcLastReplanMs = (Time.realtimeSinceStartup - tStart) * 1000f;
             }
 
             // Execute winning plan's FIRST input with FULL responsive authority (NO 0.48 yaw clamp!)
@@ -2752,9 +3021,15 @@ namespace LifeslideGPWS
             Vector2 targetCmd = new Vector2(
                 Mathf.Clamp(_mpcBestCmd.x, -1f, 1f),
                 Mathf.Clamp(_mpcBestCmd.y, -1f, 1f));
-            // Instinctive flare when skimming right above a floor ridge and all rollouts see imminent impact
-            if (curAgl < 6.5f && (best.CrashTime < 1.0f || vel.y < -12f))
-                targetCmd.y = Mathf.Min(targetCmd.y, -0.88f);
+            // Instinctive flare ONLY when genuinely sinking fast into terrain with healthy airspeed!
+            // Never override level low-AGL gem skimming or slow planes (prevents pulling up into a +27 deg stall!).
+            float nosePitchUpDegNow = Mathf.Asin(Mathf.Clamp(trs.forward.y, -1f, 1f)) * Mathf.Rad2Deg;
+            if (curAgl < 4.5f && vel.y < -9.0f && speed > maxSpd * 0.56f && nosePitchUpDegNow < 6f)
+                targetCmd.y = Mathf.Min(targetCmd.y, -0.55f);
+            // Hard anti-stall ceiling: when already nose-high (>= +14 deg) and slow (< 74% maxSpeed) with open floor below,
+            // prevent commanding even steeper climb!
+            if (curAgl > 6.5f && nosePitchUpDegNow >= 14f && speed < maxSpd * 0.74f && targetCmd.y < 0f)
+                targetCmd.y = 0f;
             bool urgentTurn = best.CrashTime < 2.5f || best.HitHazard || best.CollectedWill || best.Index >= 9;
             float cmdRate = urgentTurn ? 26f : 18f;
             _smoothedCommand = Vector2.Lerp(_lastCommand, targetCmd, Mathf.Clamp01(dt * cmdRate));
@@ -2771,7 +3046,7 @@ namespace LifeslideGPWS
                 apState = AutopilotState.AvoidHazard;
             else if (best.Name == "PWR-RUN" || best.CollectedWill)
                 apState = AutopilotState.SeekPowerup;
-            else if (best.Name == "GEM-RUN" || best.GemsPredicted >= 3)
+            else if (best.Name == "GEM-RUN" || best.Name == "GEM-CLU" || best.GemsPredicted >= 3)
                 apState = AutopilotState.SeekTime;
             else if (best.Name.Contains("SNAP") || best.Name.Contains("SWING") || best.Name.Contains("CLMB") || best.Name.Contains("DIVE") || best.Name.StartsWith("S-") || best.Name == "D->UP")
                 apState = AutopilotState.Avoid;
@@ -2912,6 +3187,29 @@ namespace LifeslideGPWS
                         IList list = FiGemsList.GetValue(group) as IList;
                         if (list == null) continue;
                         Transform gTrs = group.transform;
+                        float gRange = _realGemCollectRange;
+                        if (!_loggedGemRange && FiGemsCollectRange != null)
+                        {
+                            try
+                            {
+                                PlatformSpecificFloat psf = FiGemsCollectRange.GetValue(group) as PlatformSpecificFloat;
+                                if (psf != null)
+                                {
+                                    float rVal = (float)psf;
+                                    if (rVal > 0.5f && rVal < 20f)
+                                    {
+                                        gRange = rVal;
+                                        _realGemCollectRange = rVal;
+                                    }
+                                }
+                            }
+                            catch { }
+                        }
+                        if (!_loggedGemRange && gRange > 0.5f)
+                        {
+                            _loggedGemRange = true;
+                            UnityEngine.Debug.Log("[LifeslideGPWS] AUTOTEST: Exact Gems._collectRange = " + gRange.ToString("F2"));
+                        }
                         for (int i = 0; i < list.Count && _simGemCount < MaxSimGems; i++)
                         {
                             object gemObj = list[i];
@@ -2922,9 +3220,36 @@ namespace LifeslideGPWS
                             Vector3 d = wp - planePos;
                             float dSq = d.sqrMagnitude;
                             if (dSq < minSq || dSq > curMaxSq || Vector3.Dot(d, fwd) < -10f) continue;
+                            if (_simGemCount == 0) { _simGemMin = wp; _simGemMax = wp; }
+                            else
+                            {
+                                if (wp.x < _simGemMin.x) _simGemMin.x = wp.x; else if (wp.x > _simGemMax.x) _simGemMax.x = wp.x;
+                                if (wp.y < _simGemMin.y) _simGemMin.y = wp.y; else if (wp.y > _simGemMax.y) _simGemMax.y = wp.y;
+                                if (wp.z < _simGemMin.z) _simGemMin.z = wp.z; else if (wp.z > _simGemMax.z) _simGemMax.z = wp.z;
+                            }
+                            _simGemRange[_simGemCount] = gRange;
                             _simGemPos[_simGemCount++] = wp;
                         }
                     }
+                }
+
+                // Pre-compute local gem density ONCE per replan (eliminates O(N^2) inner loop inside rollout!)
+                for (int i = 0; i < _simGemCount; i++)
+                {
+                    Vector3 gp = _simGemPos[i];
+                    int cnt = 0;
+                    for (int j = 0; j < _simGemCount; j++)
+                    {
+                        if (j == i) continue;
+                        Vector3 o = _simGemPos[j];
+                        if (Mathf.Abs(o.x - gp.x) > 28f || Mathf.Abs(o.z - gp.z) > 28f || Mathf.Abs(o.y - gp.y) > 28f) continue;
+                        if ((o - gp).sqrMagnitude < 28f * 28f)
+                        {
+                            cnt++;
+                            if (cnt >= 12) break;
+                        }
+                    }
+                    _simGemDensity[i] = cnt;
                 }
             }
 
@@ -2942,6 +3267,13 @@ namespace LifeslideGPWS
                     if (col != null) wp = col.bounds.center;
                     Vector3 d = wp - planePos;
                     if (d.sqrMagnitude > maxDistSq || Vector3.Dot(d, fwd) < -8f) continue;
+                    if (_simPwrCount == 0) { _simPwrMin = wp; _simPwrMax = wp; }
+                    else
+                    {
+                        if (wp.x < _simPwrMin.x) _simPwrMin.x = wp.x; else if (wp.x > _simPwrMax.x) _simPwrMax.x = wp.x;
+                        if (wp.y < _simPwrMin.y) _simPwrMin.y = wp.y; else if (wp.y > _simPwrMax.y) _simPwrMax.y = wp.y;
+                        if (wp.z < _simPwrMin.z) _simPwrMin.z = wp.z; else if (wp.z > _simPwrMax.z) _simPwrMax.z = wp.z;
+                    }
                     _simPwrPos[_simPwrCount] = wp;
                     _simPwrType[_simPwrCount] = p.type;
                     _simPwrCount++;
@@ -2949,38 +3281,164 @@ namespace LifeslideGPWS
             }
         }
 
-        private void CheckSimCollectibles(
-            Vector3 a, Vector3 b, int stamp, ref MpcPlanResult res, ref MpcPhysicsState sim, float maxSpeed)
+        private bool FindNextSimGem(ref MpcPhysicsState sim, int stamp, int hazardCount, bool preferDenseCluster, out Vector3 targetPos)
         {
-            const float gemPickupSq = 5.6f * 5.6f;
+            targetPos = Vector3.zero;
+            Vector3 bfwd = sim.Rot * Vector3.forward;
+            float bestScore = float.MinValue;
+            bool found = false;
+            float maxD = preferDenseCluster ? 280f : 260f;
+            float minDot = preferDenseCluster ? 0.30f : 0.35f;
+
             for (int i = 0; i < _simGemCount; i++)
             {
                 if (_simGemStamp[i] == stamp) continue;
                 Vector3 gp = _simGemPos[i];
-                if (Mathf.Abs(gp.x - b.x) > 36f || Mathf.Abs(gp.z - b.z) > 36f || Mathf.Abs(gp.y - b.y) > 22f) continue;
-                if (PointToSegmentDistSq(gp, a, b) <= gemPickupSq)
+                Vector3 toG = gp - sim.Pos;
+                float dSq = toG.sqrMagnitude;
+                if (dSq < 5f * 5f || dSq > maxD * maxD) continue;
+                float dist = Mathf.Sqrt(dSq);
+                float fDot = Vector3.Dot(toG / dist, bfwd);
+                if (fDot < minDot) continue;
+
+                // Don't steer straight into an eating plant's jaws for a gem (1 bite = -12s = ~26 gems!)
+                bool inPlant = false;
+                for (int hi = 0; hi < hazardCount; hi++)
                 {
-                    _simGemStamp[i] = stamp;
-                    res.GemsPredicted++;
+                    if (_hazards[hi].IsPlant && (gp - _hazards[hi].Center).sqrMagnitude < 12.5f * 12.5f)
+                    {
+                        inPlant = true;
+                        break;
+                    }
+                }
+                if (inPlant) continue;
+
+                float sc;
+                if (preferDenseCluster)
+                {
+                    // Distinct cluster seeker: uses precomputed density to pull toward richest upcoming ribbon
+                    // (skips isolated near singletons so GEM-CLU diverges meaningfully from GEM-RUN!)
+                    if (dSq < 32f * 32f && _simGemDensity[i] < 4) continue;
+                    sc = fDot * 28f + _simGemDensity[i] * 20f - dist * 0.16f;
+                }
+                else
+                {
+                    sc = fDot * 52f - dist * 0.48f;
+                }
+                if (sc > bestScore)
+                {
+                    bestScore = sc;
+                    targetPos = gp;
+                    found = true;
                 }
             }
+            return found;
+        }
 
-            const float pwrPickupSq = 6.2f * 6.2f;
+        private bool FindNextSimPowerup(ref MpcPhysicsState sim, int stamp, int hazardCount, out Vector3 targetPos)
+        {
+            targetPos = Vector3.zero;
+            Vector3 bfwd = sim.Rot * Vector3.forward;
+            float bestScore = float.MinValue;
+            bool found = false;
+
             for (int i = 0; i < _simPwrCount; i++)
             {
                 if (_simPwrStamp[i] == stamp) continue;
                 Vector3 pp = _simPwrPos[i];
-                if (Mathf.Abs(pp.x - b.x) > 36f || Mathf.Abs(pp.z - b.z) > 36f || Mathf.Abs(pp.y - b.y) > 24f) continue;
-                if (PointToSegmentDistSq(pp, a, b) <= pwrPickupSq)
+                Vector3 toP = pp - sim.Pos;
+                float dSq = toP.sqrMagnitude;
+                if (dSq < 5f * 5f || dSq > 250f * 250f) continue;
+                float dist = Mathf.Sqrt(dSq);
+                float fDot = Vector3.Dot(toP / dist, bfwd);
+                if (fDot < 0.38f) continue;
+
+                bool inPlant = false;
+                for (int hi = 0; hi < hazardCount; hi++)
                 {
-                    _simPwrStamp[i] = stamp;
-                    res.PowerupsPredicted++;
-                    if (_simPwrType[i] == Powerup.PowerupType.Will)
+                    if (_hazards[hi].IsPlant && (pp - _hazards[hi].Center).sqrMagnitude < 9.5f * 9.5f)
                     {
-                        res.CollectedWill = true;
-                        sim.WillBoostTimer = 2.6f;
-                        Vector3 bfwd = sim.Rot * Vector3.forward;
-                        sim.Vel = Vector3.ClampMagnitude(sim.Vel + bfwd * 14f, maxSpeed);
+                        inPlant = true;
+                        break;
+                    }
+                }
+                if (inPlant) continue;
+
+                float typeBonus = (_simPwrType[i] == Powerup.PowerupType.Will) ? 85f
+                    : ((_simPwrType[i] == Powerup.PowerupType.Leap) ? 35f : 25f);
+                float sc = typeBonus + fDot * 45f - dist * 0.38f;
+                if (sc > bestScore)
+                {
+                    bestScore = sc;
+                    targetPos = pp;
+                    found = true;
+                }
+            }
+            return found;
+        }
+
+        private void CheckSimCollectibles(
+            Vector3 a, Vector3 b, int stamp, ref MpcPlanResult res, ref MpcPhysicsState sim, float maxSpeed)
+        {
+            if (_simGemCount > 0)
+            {
+                const float gPad = 14f;
+                if (b.x >= _simGemMin.x - gPad && b.x <= _simGemMax.x + gPad &&
+                    b.z >= _simGemMin.z - gPad && b.z <= _simGemMax.z + gPad &&
+                    b.y >= _simGemMin.y - gPad && b.y <= _simGemMax.y + gPad)
+                {
+                    for (int i = 0; i < _simGemCount; i++)
+                    {
+                        if (_simGemStamp[i] == stamp) continue;
+                        Vector3 gp = _simGemPos[i];
+                        if (Mathf.Abs(gp.x - b.x) > 13f || Mathf.Abs(gp.z - b.z) > 13f || Mathf.Abs(gp.y - b.y) > 13f) continue;
+                        float r = _simGemRange[i] > 0.5f ? _simGemRange[i] : 3.6f;
+                        float rOuter = r * 2.8f;
+                        float dSq = PointToSegmentDistSq(gp, a, b);
+                        if (dSq <= r * r)
+                        {
+                            _simGemStamp[i] = stamp;
+                            res.GemsPredicted++;
+                        }
+                        else if (dSq <= rOuter * rOuter)
+                        {
+                            float d = Mathf.Sqrt(dSq);
+                            float prox = 1f - (d - r) / (rOuter - r);
+                            res.GemProxScore += prox * prox * 0.65f;
+                        }
+                    }
+                }
+            }
+
+            if (_simPwrCount > 0)
+            {
+                const float pPad = 24f;
+                if (b.x >= _simPwrMin.x - pPad && b.x <= _simPwrMax.x + pPad &&
+                    b.z >= _simPwrMin.z - pPad && b.z <= _simPwrMax.z + pPad &&
+                    b.y >= _simPwrMin.y - pPad && b.y <= _simPwrMax.y + pPad)
+                {
+                    const float pwrPickupSq = 5.4f * 5.4f;
+                    for (int i = 0; i < _simPwrCount; i++)
+                    {
+                        if (_simPwrStamp[i] == stamp) continue;
+                        Vector3 pp = _simPwrPos[i];
+                        if (Mathf.Abs(pp.x - b.x) > 22f || Mathf.Abs(pp.z - b.z) > 22f || Mathf.Abs(pp.y - b.y) > 22f) continue;
+                        float dSq = PointToSegmentDistSq(pp, a, b);
+                        if (_simPwrType[i] == Powerup.PowerupType.Will && dSq < res.MinWillDist * res.MinWillDist)
+                            res.MinWillDist = Mathf.Sqrt(dSq);
+                        if (dSq <= pwrPickupSq)
+                        {
+                            _simPwrStamp[i] = stamp;
+                            res.PowerupsPredicted++;
+                            if (_simPwrType[i] == Powerup.PowerupType.Will)
+                            {
+                                res.CollectedWill = true;
+                                res.MinWillDist = 0f;
+                                sim.WillBoostTimer = 2.6f;
+                                Vector3 bfwd = sim.Rot * Vector3.forward;
+                                sim.Vel = Vector3.ClampMagnitude(sim.Vel + bfwd * 14f, maxSpeed * 1.18f);
+                            }
+                        }
                     }
                 }
             }
@@ -3014,8 +3472,14 @@ namespace LifeslideGPWS
                 Vector3 sr = _splineRights[lookIdx];
                 float floorY = _splineFloorY[lookIdx];
                 float spd = sim.Vel.magnitude;
-                // Keep speed brisk when slow, otherwise honor each plan's distinct altitude band (6.5u .. 32u)!
-                float effAlt = (spd < 40f && (sim.Pos.y - floorY) > 10f) ? Mathf.Min(altOff, 9.0f) : altOff;
+                float spdFrac = spd / Mathf.Max(10f, _mpcMaxSpd);
+                // Keep speed brisk when slow, and stay inside the Time-gem altitude band (~8-12u) when clock gets low!
+                // Preserve SOAR-32 (altOff >= 29f) as an elevated escape option over rock walls/plants.
+                float effAlt = (spdFrac < 0.58f && (sim.Pos.y - floorY) > 10f) ? Mathf.Min(altOff, 9.0f) : altOff;
+                if (_mpcRemainingTime < 22f)
+                    effAlt = (altOff >= 29f) ? Mathf.Min(effAlt, 18.0f) : Mathf.Min(effAlt, 8.5f);
+                else if (_mpcRemainingTime < 32f)
+                    effAlt = (altOff >= 29f) ? Mathf.Min(effAlt, 22.0f) : Mathf.Min(effAlt, 12.5f);
                 float tgtY = Mathf.Max(sp.y + effAlt * 0.30f, floorY + effAlt);
                 // Clamp vertical target whip so follower stays smooth instead of +50/-48 deg roller-coasters!
                 tgtY = Mathf.Clamp(tgtY, sim.Pos.y - 18f, sim.Pos.y + 15f);
@@ -3074,6 +3538,7 @@ namespace LifeslideGPWS
             }
 
             float best = maxDistance + 1f;
+            Vector3 bestNorm = Vector3.up;
             bool found = false;
             for (int i = 0; i < count; i++)
             {
@@ -3084,10 +3549,12 @@ namespace LifeslideGPWS
                 if (hit.distance < best)
                 {
                     best = hit.distance;
+                    bestNorm = hit.normal.sqrMagnitude > 0.01f ? hit.normal : Vector3.up;
                     found = true;
                 }
             }
 
+            if (found) _lastHitNormal = bestNorm;
             closestDistance = best;
             return found;
         }

@@ -75,6 +75,7 @@ namespace LifeslideGPWS
 
         public void Draw(AutopilotPlan plan, AutopilotVizMode mode)
         {
+            if (Event.current != null && Event.current.type != EventType.Repaint) return;
             if (mode == AutopilotVizMode.Off || !plan.Valid) return;
             if ((mode == AutopilotVizMode.Full || mode == AutopilotVizMode.Minimal) && !plan.Engaged) return;
 
@@ -314,7 +315,8 @@ namespace LifeslideGPWS
                 bool hasAnchor = false;
                 int anchorIdx = mp.IsBest ? (mp.PointCount - 1) : Mathf.Clamp(mp.PointCount - 1, 1, Mathf.Max(1, Mathf.Min(mp.PointCount - 1, 16)));
 
-                for (int i = 1; i < mp.PointCount; i++)
+                int step = mp.IsBest ? 1 : 2;
+                for (int i = step; i < mp.PointCount; i += step)
                 {
                     Vector2 cur;
                     bool hasCur = ProjectToGui(cam, mp.Points[i], out cur);
@@ -328,13 +330,23 @@ namespace LifeslideGPWS
                         DrawDiamond(cur, 4.5f, Color.white);
                         nextTickT += 2.0f;
                     }
-                    if (hasCur && (i == anchorIdx || (!hasAnchor && i == mp.PointCount - 1)))
+                    if (hasCur && (i >= anchorIdx || (!hasAnchor && i + step >= mp.PointCount)))
                     {
                         labelAnchor = cur;
                         hasAnchor = true;
                     }
                     prev = cur;
                     hasPrev = hasCur;
+                }
+                if (step > 1 && mp.PointCount > 1 && ((mp.PointCount - 1) % step) != 0)
+                {
+                    Vector2 lastPt;
+                    if (hasPrev && ProjectToGui(cam, mp.Points[mp.PointCount - 1], out lastPt))
+                    {
+                        DrawLine(prev, lastPt, baseWidth, col);
+                        labelAnchor = lastPt;
+                        hasAnchor = true;
+                    }
                 }
 
                 // Mark crash X
@@ -345,8 +357,9 @@ namespace LifeslideGPWS
                         DrawCross(cp, 6.0f, 2.0f, new Color(1.0f, 0.20f, 0.16f, 0.90f));
                 }
 
-                // Draw score label pills on winning plan + all plans (if enabled)
-                if (hasAnchor && (mp.IsBest || plan.MpcShowAllScores))
+                // Draw floating score label pills only when MpcShowAllScores is explicitly enabled
+                // (all 24 plan names, score bars, and numeric scores stay cleanly in the top-right leaderboard!)
+                if (hasAnchor && plan.MpcShowAllScores)
                 {
                     // Clamp near screen bounds
                     float lx = Mathf.Clamp(labelAnchor.x - 42f, 8f, Screen.width - 372f);

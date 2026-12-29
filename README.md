@@ -61,29 +61,27 @@ WINEDLLOVERRIDES="winhttp=n,b" %command%
 
 ## Smart Autopilot (`F6`) & Algorithm Visualization (`F5`)
 
-Current status: **`v3.2.5`** (in active tuning on `"Fighting"` / `LEVEL_TITLE_13`; best verified progress so far `25%`, `0.0` eating-plant damage, `56.8–70.0 u/s` cruise — see [DEV_NOTES.md](DEV_NOTES.md)).
+Current status: **`v4.0-mpc21`** (**completed `"Fighting"` / `LEVEL_TITLE_13` to `100%`** on the 2nd fastest plane `Plane_3`, `maxSpd=47.5`, `39s` start timer: **`137.8s`, `0` damage / `0` collisions / `0` stalls, `113` Time gems, `3` `WILL+` + `1` `LEAP` used, `7s` left on the clock** — see [DEV_NOTES.md](DEV_NOTES.md)).
 
 - **Native input hook**: `PlayerPhysics.steerInputOverride` (no Harmony patches).
-- **Curved-Spline Multi-Lane Corridor Planner**: directly projects the plane onto the nearest `Dreamteck.Forever.LevelSegment` and checks **21 curved ribbons** (`7` lateral lanes × `3` height layers, `r = 3.20u` spherecasts) bending around canyon turns.
-- **Short-range reactive safety shield**: `7×5` VFH/lattice planner (`±46°` normal, `±64°` escape) + `2.05u`-radius forward tunnel sweep for narrow trunks + instant close-wall escape when `center < 0.32`.
-- **Direct nose-attitude PD & energy management**: controls nose attitude directly (avoiding high-AoA stall inversion), keeps `Navigate` steering gentle (`0.48` yaw cap, `SmoothnessWeight = 1.25`), caps steep dives above `50 u/s`, and limits low-speed climbing over open water/valleys.
-- **Hazard avoidance**: actively routes around `CarnivorousPlant` (trigger collider invisible to physics raycasts) and `DamageArea`/`DirectionalDamageArea`, clearing plant clusters overhead when open sky allows.
-- **Time-particle & powerup seeking**: pursues `Gems.Type.Time` calmly scaled by `PlayerVitalityStory.time` urgency; targets `Will` (green accelerate), `Leap`, and `Knowledge` powerups and auto-activates held items via `PlayerPowerups.Use()`.
-- **Enlarged in-game visualization**:
-  - Cyan spline corridor + `CORRIDOR`/`HORIZON` markers, glowing **green chosen curved lane ribbon**.
-  - Magenta/red `PLANT`/`HAZARD` danger bubbles, green `WILL+` / cyan `LEAP` / violet `KNOW` markers, golden Time-gem stream ribbon.
-  - All 35 sensor rays, planned arc, aim reticle, and top-right **7×5 heatmap card** (`326×342`, `40×24` cells, `64×64` stick box, live `TIME`/`ITEM`/`USED`/`URG` readouts).
+- **10-Second Physics-Simulation MPC Rollout Planner (`src/MpcPhysicsSim.cs`)**: mirrors Lifeslide's exact `PlayerPhysics` equations (`CalculateCushion`, `HandleRotation`, `HandleVelocity`, `GetVelocity`) with live reflection-cached plane parameters (including `MultipliedLift` fallback and `maxSpeed * 1.18f` `Will+` overspeed).
+- **25 diverse candidate trajectories**: `PREV`, 5 full-width canyon lanes (`W-LEFT -32u` .. `W-RIGHT +32u`), 3 vertical profiles (`LOW-SPD`, `HIGH-24`, `SOAR-32`), dynamic chaining `GEM-RUN` (`t<3.2s`), `GEM-CLU` (`t<4.2s`, precomputed density), & `PWR-RUN` (`t<3.8s`) seekers returning smoothly to the spline, 10 bold single-stage arcs (`SNAP`/`SWING`/`DIVE`/`CLMB`), and 3 two-stage weaves (`S-L->R`, `S-R->L`, `D->UP`).
+- **Energy/speed-loss discipline + `WILL+` cancellation**: full `[-1, 1]` authority; penalizes speed loss while cancelling `energyLossPenalty` & `netSpdDrop` proportionally to green `WILL+` pickup chance (`100%` hit / up to `85%` near-miss), while keeping physical stall guards active and firing `WILL+` immediately when slow (`speedFrac < 0.72f`).
+- **Exact Time-gem collection & low-time band**: uses live `Gems._collectRange` (`3.60u`) + soft proximity gradient, scales gem reward up to `26–42 pts/gem` (cap `480`) below `12s` left (crash- & stall-gated), trims `castRadius` to `1.65/1.55/1.45u` so low-AGL yellow ribbons stop false-crashing, and keeps cruising altitude in the `8.5u` gem band under `22s` left.
+- **Hazard avoidance & performance**: per-step `CarnivorousPlant` (`12.5u` core, `210f * nearBoost`) / `DamageArea` checks; precomputed gem density, `8.3 Hz` calm / `16.7 Hz` urgent replans with fast-path non-replan ticks, staggered `FindObjectsOfType` (`0.75–0.90s`), tight AABBs, and `Repaint`-only `OnGUI` (`~3.0–6.6 ms` replans, `< 0.5 ms/frame` amortized).
+- **Clean MPC visualization (`src/AutopilotVisualizer.cs`)**: renders all 25 color-coded predicted trajectories (every 2nd point for non-best paths), crash `X` markers, winning path with 2s time ticks, hazard bubbles, powerup/Time markers, and a ranked top-right **25-row MPC leaderboard** (`MpcShowAllScores = false` by default).
   - Set `F5` to **`Always`** to inspect the planner live while flying manually.
+- **Legacy fallback**: set `UseMpcPlanner = false` in config to compare against the `v3.2.5` curved-spline 7×3 multi-lane + 7×5 VFH lattice.
 
 ## Configuration
 
 Edit `<Lifeslide>/BepInEx/config/com.lifeslide.gpws.cfg` to adjust `[General]`, `[Modes]`, `[Thresholds]`, `[Autopilot]`, `[Hotkeys]`, or `[Debug]` (`LogTelemetry`).
 
-Key `[Autopilot]` defaults (`v3.2.5`):
-- `LookaheadDistance = 88`, `PreferredAglUnits = 14.5`, `CorridorWeight = 2.15`, `ObstacleWeight = 4.8`, `SmoothnessWeight = 1.25`
-- `KpYaw = 0.032`, `KdYaw = 0.004`, `KpPitch = 0.030`, `KdPitch = 0.005`
-- `TimeGemWeight = 1.9`, `TimeGemRange = 160`, `UrgentTimeSeconds = 22`, `MaxGemDetourLateral = 26`
+Key `[Autopilot]` defaults (`v4.0 MPC`):
+- `UseMpcPlanner = true`, `MpcHorizonSeconds = 10.0`, `MpcSimDtNear = 0.08`, `MpcShowAllScores = false`
+- `CollectTimeGems = true`, `TimeGemRange = 160`, `UrgentTimeSeconds = 22`, `MaxGemDetourLateral = 26`
 - `AvoidHazards = true`, `HazardMargin = 6.5`, `CollectPowerups = true`, `AutoUsePowerups = true`
+- Legacy lattice keys (`LookaheadDistance`, `CorridorWeight`, `ObstacleWeight`, `SmoothnessWeight`, `Kp/Kd`) remain active when `UseMpcPlanner = false`.
 
 ## Automated Testing (Zero-Intervention, Proton)
 

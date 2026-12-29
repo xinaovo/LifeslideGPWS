@@ -143,8 +143,11 @@ namespace LifeslideGPWS
         {
             _autoTestDamageEvents++;
             _autoTestTotalDamage += dmg;
-            Logger.LogInfo(string.Format("AUTOTEST DAMAGE: +{0:F1} (events={1}, total={2:F1}, t={3:F2}s)",
-                dmg, _autoTestDamageEvents, _autoTestTotalDamage, _autoTestFlightTime));
+            if (dmg >= 0.05f || (_autoTestDamageEvents % 25) == 0)
+            {
+                Logger.LogInfo(string.Format("AUTOTEST DAMAGE: +{0:F1} (events={1}, total={2:F1}, t={3:F2}s)",
+                    dmg, _autoTestDamageEvents, _autoTestTotalDamage, _autoTestFlightTime));
+            }
         }
 
         private void OnAutoTestCollision(PlayerCollision col)
@@ -205,7 +208,7 @@ namespace LifeslideGPWS
             if (_autoTestQuitSent) return;
 
             float elapsed = Time.unscaledTime - _autoTestStartTime;
-            if (elapsed > 140f)
+            if (elapsed > 240f)
             {
                 FinishAutoTest("TIMEOUT");
                 return;
@@ -256,8 +259,12 @@ namespace LifeslideGPWS
                             _autoTestPowerups.onCollectPowerup += OnAutoTestPowerupCollect;
                             _autoTestPowerups.onUsePowerup += OnAutoTestPowerupUse;
                         }
+                        PlayerTutorials pt = _player.GetComponentInChildren<PlayerTutorials>();
+                        if (pt != null) pt.enabled = false;
                     }
-                    Logger.LogInfo(string.Format("AUTOTEST: Flight started on level [{0}] '{1}'!", curLvlIdx, curLvlTitle));
+                    string planeName = (_player != null && _player.definition != null) ? _player.definition.name : "?";
+                    float pMaxSpd = (_player != null && _player.stats != null) ? _player.stats.maxSpeed : -1f;
+                    Logger.LogInfo(string.Format("AUTOTEST: Flight started on level [{0}] '{1}'! plane='{2}' maxSpd={3:F1}", curLvlIdx, curLvlTitle, planeName, pMaxSpd));
                 }
                 else if (_autoTestStartLevelIdx >= 0 && curLvlIdx > _autoTestStartLevelIdx)
                 {
@@ -313,15 +320,32 @@ namespace LifeslideGPWS
                         if (ap.UseMpc && ap.MpcPlanCount > 0)
                         {
                             string r2 = "";
-                            if (ap.MpcRankedIndices != null && ap.MpcPlanCount >= 2 && ap.MpcPlans != null)
+                            string gInfo = "";
+                            if (ap.MpcPlans != null)
                             {
-                                MpcPlanResult s1 = ap.MpcPlans[ap.MpcRankedIndices[1]];
-                                r2 = string.Format(" r2={0}({1:F0},c={2:F1}s)", s1.Name, s1.TotalScore, s1.CrashTime);
+                                if (ap.MpcRankedIndices != null && ap.MpcPlanCount >= 2)
+                                {
+                                    MpcPlanResult s1 = ap.MpcPlans[ap.MpcRankedIndices[1]];
+                                    r2 = string.Format(" r2={0}({1:F0},c={2:F1}s)", s1.Name, s1.TotalScore, s1.CrashTime);
+                                }
+                                for (int mi = 0; mi < ap.MpcPlanCount; mi++)
+                                {
+                                    if (ap.MpcPlans[mi].Name == "GEM-RUN")
+                                    {
+                                        MpcPlanResult gm = ap.MpcPlans[mi];
+                                        gInfo += string.Format(" gm=({0:F0},c={1:F1},g={2},hz={3:F0})", gm.TotalScore, gm.CrashTime, gm.GemsPredicted, gm.HazardPenalty);
+                                    }
+                                    else if (ap.MpcPlans[mi].Name == "GEM-CLU")
+                                    {
+                                        MpcPlanResult gc = ap.MpcPlans[mi];
+                                        gInfo += string.Format(" gc=({0:F0},c={1:F1},g={2},hz={3:F0})", gc.TotalScore, gc.CrashTime, gc.GemsPredicted, gc.HazardPenalty);
+                                    }
+                                }
                             }
                             MpcPlanResult bw = (ap.MpcPlans != null && ap.MpcBestIndex >= 0 && ap.MpcBestIndex < ap.MpcPlanCount)
                                 ? ap.MpcPlans[ap.MpcBestIndex] : default(MpcPlanResult);
                             Logger.LogInfo(string.Format(
-                                "AUTOTEST t={0:F1}s prog={1:F0}% st={2} tm={3:F0}s spd={4:F1} agl={5:F1}u p={6:F0} b={7:F0} lat={8:F0} mpc={9}({10:F0} c={11:F1}s g={12} w={13} av={14:F0} end={15:F0} p={16:F0}u hz={17:F0}){18} cmd=({19:F2},{20:F2}) haz={21}({22:F0}u) g={23}/{24} pu={25}/{26}{27} pos={28}",
+                                "AUTOTEST t={0:F1}s prog={1:F0}% st={2} tm={3:F0}s spd={4:F1} agl={5:F1}u p={6:F0} b={7:F0} lat={8:F0} mpc={9}({10:F0} c={11:F1}s g={12} w={13} av={14:F0} end={15:F0} p={16:F0}u hz={17:F0}){18}{29} ms={30:F1} cmd=({19:F2},{20:F2}) haz={21}({22:F0}u) g={23}/{24} pu={25}/{26}{27} pos={28}",
                                 _autoTestFlightTime, prog, ap.State,
                                 ap.HasTimeController ? ap.RemainingTime : -1f,
                                 t.SpeedUnits, t.HasGroundBelow ? t.AglUnits : -1f,
@@ -333,7 +357,7 @@ namespace LifeslideGPWS
                                 ap.HazardCount, ap.NearestHazardDist < 900f ? ap.NearestHazardDist : -1f,
                                 ap.TotalTimeGemsAhead, ap.TimeGemsCollected,
                                 ap.PowerupCount, ap.PowerupsUsed, pStr,
-                                ap.PlanePos.ToString("F0")));
+                                ap.PlanePos.ToString("F0"), gInfo, _autopilot.MpcLastReplanMs));
                         }
                         else
                         {
@@ -354,7 +378,7 @@ namespace LifeslideGPWS
                     }
                 }
 
-                if (_autoTestFlightTime >= 115f)
+                if (_autoTestFlightTime >= 190f)
                 {
                     FinishAutoTest("TIME_CAP_REACHED");
                     return;
@@ -429,6 +453,8 @@ namespace LifeslideGPWS
                     float startTime = gs.defaults.time;
                     gs.data.SetSpeedrunMode(false);
                     gs.data.SetCheckpoint(true, targetIdx, startTime > 1f ? startTime : 55f, -1);
+                    SelectTargetPlaneInMemory(gs.data, 1); // 0=fastest (Plane_8), 1=2nd fastest (Plane_3)
+                    SuppressTutorialsInMemory(gs.data);
                     Logger.LogInfo(string.Format("AUTOTEST: Selected level [{0}] '{1}' in memory (time={2:F1}s, save file NOT modified)",
                         targetIdx, all[targetIdx].title, startTime));
                 }
@@ -436,6 +462,61 @@ namespace LifeslideGPWS
             catch (Exception ex)
             {
                 Logger.LogWarning("AUTOTEST: SelectTargetLevelInMemory failed: " + ex.Message);
+            }
+        }
+
+        private void SuppressTutorialsInMemory(IGameStateData data)
+        {
+            try
+            {
+                Array vals = Enum.GetValues(typeof(TutorialType));
+                for (int i = 0; i < vals.Length; i++)
+                    data.RecordTutorial((TutorialType)vals.GetValue(i), true);
+                Logger.LogInfo(string.Format("AUTOTEST: Marked {0} tutorial prompts as passed in memory (save file NOT modified)", vals.Length));
+            }
+            catch (Exception ex)
+            {
+                Logger.LogWarning("AUTOTEST: SuppressTutorialsInMemory failed: " + ex.Message);
+            }
+        }
+
+        private void SelectTargetPlaneInMemory(IGameStateData data, int rankFromFastest)
+        {
+            try
+            {
+                PlaneData[] pds = Resources.FindObjectsOfTypeAll<PlaneData>();
+                if (pds == null || pds.Length == 0 || pds[0] == null)
+                {
+                    Logger.LogWarning("AUTOTEST: PlaneData not found in memory");
+                    return;
+                }
+                PlaneDefinition[] defs = pds[0].definitions;
+                if (defs == null || defs.Length == 0) return;
+
+                var order = new System.Collections.Generic.List<int>(defs.Length);
+                string listing = "";
+                for (int i = 0; i < defs.Length; i++)
+                {
+                    PlaneDefinition d = defs[i];
+                    if (d == null) continue;
+                    order.Add(i);
+                    listing += string.Format(" [{0}:{1}={2:F1}(st={3:F0})]", i, d.name, d.maxSpeedValue, d.maxSteeringValue);
+                }
+                order.Sort((a, b) =>
+                {
+                    int cmp = defs[b].maxSpeedValue.CompareTo(defs[a].maxSpeedValue);
+                    return cmp != 0 ? cmp : b.CompareTo(a);
+                });
+
+                int pickPos = Mathf.Clamp(rankFromFastest, 0, order.Count - 1);
+                int pickedIdx = order[pickPos];
+                data.SelectPlane(pickedIdx);
+                Logger.LogInfo(string.Format("AUTOTEST: Selected plane rank #{0} [{1}] '{2}' (maxSpeedValue={3:F1}) from:{4}",
+                    pickPos + 1, pickedIdx, defs[pickedIdx].name, defs[pickedIdx].maxSpeedValue, listing));
+            }
+            catch (Exception ex)
+            {
+                Logger.LogWarning("AUTOTEST: SelectTargetPlaneInMemory failed: " + ex.Message);
             }
         }
 
@@ -662,6 +743,7 @@ namespace LifeslideGPWS
 
         private void OnGUI()
         {
+            if (Event.current != null && Event.current.type != EventType.Repaint) return;
             if (_wasActiveFlight && _autopilot != null && _visualizer != null)
                 _visualizer.Draw(_autopilot.Plan, _config.AutopilotViz.Value);
 

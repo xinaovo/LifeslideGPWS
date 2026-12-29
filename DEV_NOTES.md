@@ -1,8 +1,8 @@
 # Lifeslide GPWS + Smart Autopilot — Development & Handoff Notes
 
-**Snapshot:** `v3.2.5` (compiled `93 KB`, 0 errors / 0 warnings, installed in game directory)  
-**Date:** 2026-12-26  
-**Status:** Paused at user request (`STOP dev now and document everything`). No `Lifeslide.exe` process is running.
+**Snapshot:** `v4.0-mpc21` (compiled `136 KB`, 0 errors / 0 warnings, installed in game directory)  
+**Date:** 2026-12-29  
+**Status:** **Completed `"Fighting"` (`LEVEL_TITLE_13`, index `12`) to `100%` progress** on the 2nd fastest plane (`Plane_3`, `maxSpd=47.5`, `39s` start timer) with **`0.0` damage, `0` collisions, `113` Time gems, `3` `WILL+` + `1` `LEAP` used, `7s` left on the clock**, and **`~3.0–6.6 ms` replans** (~`0.4 ms/frame` amortized). No `Lifeslide.exe` process is running.
 
 ---
 
@@ -18,21 +18,44 @@
   - Alert banner `480×56` (`28px`), bottom telemetry strip `820×36` (`16px`).
   - Top-right AP planner card `326×342` (`40×24` heatmap cells, `64×64` stick box, `15/13/12px` bold fonts).
   - World overlays: cyan level spline + `CORRIDOR` / `HORIZON` markers, glowing **emerald-green chosen curved lane ribbon** (`v3.1.0`), magenta/red `PLANT` / `HAZARD` bubbles, green `WILL+` / cyan `LEAP` / violet `KNOW` markers, golden Time-gem stream ribbon, thick lines and dark-pill labels.
-- **Smart Autopilot (`v3.2.5`, tested on `"Fighting"` / `LEVEL_TITLE_13` index `12`)**
+- **Smart Autopilot — 10s Physics-Simulation MPC (`v4.0`, `src/MpcPhysicsSim.cs` + `src/AutopilotController.cs`)**
   - Hooks `PlayerPhysics.steerInputOverride` (no Harmony patches, no physics/save modifications).
-  - **Direct body-frame nose-attitude PD controller** (fixed deep-stall sign inversion from `DeltaAngle(velPitch, tgtPitch)` and excessive `KdYaw`/`KdPitch` counter-steering).
-  - **Energy conservation**: smooth `Navigate` steering cap (`maxSteerYaw = 0.48`, `cmdRate = 4.5`), `SmoothnessWeight = 1.25`, speed-aware `minSafeAgl`, high-speed dive limiter (`>= 50 u/s` stays above `-11.5°`), low-speed climb cap (prevents stalling over water/valleys), induced turn/climb drag penalties.
-  - **Curved-Spline Multi-Lane Corridor Planner (`v3.0–v3.2`)**: evaluates `7 × 3 = 21` curved ribbons (`lat ∈ {-26,-17,-8.5,0,+8.5,+17,+26}`, `hOff ∈ {9.5,15.5,23.0}`) along exact spline knots `{0,1,2,4,6,9}` (`0,12,24,48,72,108u`) using `r = 3.20u` spherecasts, hazard penalties, energy costs, and Time-gem / powerup bonuses.
-  - **Short-range reactive safety shield**: `7×5` VFH/lattice planner (`±46°` normal, `±64°` escape), `2.05u`-radius forward tunnel sweep (`45–80u`), close-wall instant escape (`blendRate`/`cmdRate = 22` when `center < 0.32`), hard wall guards gated so curved-bend corners never shove the plane further off-corridor.
-  - **Hazard avoidance (`CarnivorousPlant` + `DamageArea`)**: confirmed via `OverlapSphere` diagnostic that `Carnivorous_Plant_1` is a trigger collider (`L=2, trg=1, inM=0`) invisible to `player.collisionMask = 17` (`1|16`). Bubble centered on biting head (`+4u` up, `r = 10.5 + margin`), low-pass penalty, overhead clearance lanes enabled when hazards are present.
-  - **Yellow Time-particle seeker (`Gems.Type.Time`)**: stream-aware urgency curve driven by `PlayerVitalityStory.time` (exact counts via `PlayerGemCollector.onCollectGem`).
-  - **Powerup seeker & auto-use (`Will`, `Leap`, `Knowledge`)**: targets child `Collider.bounds.center`, un-clamps `SeekPowerup` steering (`0.88` yaw, `0.80` pitch), drops `lowFloor` to `3.5u` to scoop low-hovering `WILL+` orbs, invokes `PlayerPowerups.Use()`, and hooks `onCollectPowerup` / `onUsePowerup` in autotest.
+  - **Exact zero-allocation forward simulator (`MpcPhysicsSim.cs`)**: mirrors `PlayerPhysics::FixedUpdate`, `CalculateCushion`, `HandleRotation`, `HandleVelocity`, and `GetVelocity` (including `_velocityAlign = Vector3.Dot(velNorm, Vector3.down)`), reading live `mass`, `drag`, `gravity`, `lift`, `airFriction`, `maneuverability`, `maxSpeed`, `AnimationCurve`s, and cushion state via cached reflection.
+  - **25 genuinely diverse 10-second candidate plans**:
+    - `PREV` (warm-start continuation with crash-gated stability bonus)
+    - 5 full-width lateral lanes (`W-LEFT -32u`, `MID-L`, `CENTER`, `MID-R`, `W-RIGHT +32u`)
+    - 3 vertical altitude profiles (`LOW-SPD 6.5u`, `HIGH-24`, `SOAR-32`)
+    - 3 dynamic multi-stream / bend-safe item seekers (`GEM-RUN` `t<3.2s`, `GEM-CLU` `t<4.2s` using precomputed density, `PWR-RUN` `t<3.8s`, then smooth spline return)
+    - 10 bold single-stage arcs (`L/R-SNAP`, `L/R-SWING`, `DIVE-L/C/R`, `CLMB-L/C/R`)
+    - 3 two-stage maneuvers (`S-L->R`, `S-R->L`, `D->UP`)
+  - **Accurate physics, seam-safe collision & plant-bite protection**:
+    - `MultipliedLift` fallback reads live `stats.lift * liftMultiplier` (`2.21` on `Plane_3`, fixing frame-1 `0.00` read).
+    - `SphereCastNonAlloc` (`r = 1.65u` near / `1.55u` mid / `1.45u` far; only skips `hit.distance <= 0.01f` on the first segment attached to the plane) — trims false floor-scrape crashes on `3.5–5.5u AGL` yellow Time ribbons while safely buffering walls/trunks.
+    - Head-on wall-normal penalty + `survScale` damping on `energyScore`/`progScore` for `< 2.2s` crashes so glancing escapes beat head-on dives.
+    - Pure-math per-step `CarnivorousPlant` / `DamageArea` checks with **`12.5u` plant core (`210f * nearBoost`)** — eliminates `-12.0s` (`~26`-gem) plant bites.
+  - **Energy/speed-loss discipline + `WILL+` cancellation + full `[-1, 1]` authority**:
+    - Possibility to collect green `WILL+` (`CollectedWill` = `100%`, near-miss `5.4–19u` up to `85%`, crash-gated `< 2.8s`) cancels out `energyLossPenalty` and `netSpdDrop` while preserving physical `stallPenalty` / `minSpdPen` guards; simulated `Will+` boost allows `maxSpeed * 1.18f` (`47.5 → 56.0 u/s` matching live game).
+    - `MaybeUsePowerup` fires `Will` immediately when `speedFrac < 0.72f` (instant stall rescue) or when clear (`>= 0.25`).
+    - Tightened instinctive low-AGL flare (`curAgl < 4.5f && vel.y < -9f && speed > 56% && pitch < 6°`) and added anti-stall climb clamp (`pitch >= +14° && speed < 74%`).
+  - **Exact Time-gem scoring & low-time altitude band**:
+    - Uses exact live `Gems._collectRange` (`3.60u`) + soft proximity gradient out to `2.8×` range.
+    - Scales yellow Time-gem reward up to `26–42 pts/gem` (cap `480`) below `12s` remaining (crash-gated `< 3.0s`, stall-gated `< 42%` unless `WILL+`).
+    - Lowers spline-follow tail altitude to `8.5u` when `< 22s` left (`12.5u` when `< 32s`, keeping `SOAR-32` elevated as an escape lane) and clamps low-AGL gem dive past `-8°`.
+  - **Performance & calm hysteresis (`~0.4 ms/frame` amortized)**:
+    - Precomputed `_simGemDensity` once per replan (eliminated `O(N²)` rollout inner loop).
+    - Fast-path on non-replan MPC ticks (`6` calm = `8.3 Hz`, `3` urgent = `16.7 Hz` when `crashTime < 2.2s` or hazard `< 42u` below `16u AGL`), skipping spline/hazard/powerup/gem-reflection scans and rollouts.
+    - Staggered `FindObjectsOfType` (`0.75–0.90s`), tight AABBs, `MaxSimGems = 160`, collectibles checked for `t < 6.5s`, `4`-waypoint floor sampling, `castInterval = 8/18/38u`.
+    - `EventType.Repaint`-only early return in `OnGUI` and `AutopilotVisualizer.Draw`, plus every-2nd-point rendering for non-best paths.
+    - Commit hold `0.45s` (`+55` safe / `+95` for active `10+` gem lines / `+28` crashing; `+18` after), immediate override on `< 2.2s` crash or plant bite.
+  - **Clean MPC visualization (`src/AutopilotVisualizer.cs`)**: draws all 25 colored predicted trajectories (worst→best layering, crash `X` markers, glowing winning path with 2s time ticks) + ranked top-right **25-row MPC leaderboard**. Floating 3D text pills on individual paths are **off by default** (`MpcShowAllScores = false`).
+  - **Legacy fallback**: `UseMpcPlanner = false` keeps the `v3.2.5` curved-spline 7×3 multi-lane + 7×5 VFH lattice available for comparison.
+- **Autotest harness (`LIFESLIDE_GPWS_AUTOTEST=1` only)**:
+  - Selects the **2nd fastest plane** in memory (`Plane_3`, `maxSpeedValue = 70.0`, `st = 57`; loads at `maxSpd = 47.5` in Story Mode).
+  - Marks all **7 `TutorialType` prompts** as passed in memory (`IGameStateData.RecordTutorial(tt, true)` + disables `PlayerTutorials`) so first-collect popups never pause autotest runs. Never modifies the user's save file.
 
-### What Is NOT Yet Complete
-1. **`"Fighting"` (`LEVEL_TITLE_13`, index `12`) has not yet reached `100%` (`LEVEL_COMPLETED`)** — best verified progress so far is **`prog = 25%`** (`z ≈ 1228`, `13.6s` completely damage-free at `56.8–70.0 u/s`).
-2. **`WILL+` green accelerate item has been locked & chased down to `7–12u`, but NOT yet collected/activated (`pwrUsed = 0`)** in automated `"Fighting"` runs.
-3. **Diagnostic logging in `LifeslideGpwsPlugin.cs`** (`AUTOTEST` hooks for `onDamage`, `onPlayerCollision` `OverlapSphere`, `onCollectPowerup`, `onUsePowerup`, `PlayerProgress`) is strictly gated under `LIFESLIDE_GPWS_AUTOTEST=1` so normal play is unaffected.
-4. **User config check:** `[General] Enabled` in `<Lifeslide>/BepInEx/config/com.lifeslide.gpws.cfg` is currently `false` (likely toggled with `F7` during live play; `SoundPack = honeywell_mk8`, `MasterVolume = 0.65`). Confirm whether the user wants it left as-is or re-enabled (`F7` toggles it back on).
+### What Is NOT Yet Complete / Optional Follow-Ups
+1. **Repeat-seed reliability test on `"Fighting"`**: `v4.0-mpc21` hit **`100%`** (`0` dmg, `113` gems, `7s` left) on its very first run; run 2–3 additional seeds to verify consistency across procedural variations and tune edge cases if any appear.
+2. **User config check:** `[General] Enabled` in `<Lifeslide>/BepInEx/config/com.lifeslide.gpws.cfg` is left untouched (`false` from prior `F7` toggle; `SoundPack = honeywell_mk8`, `MasterVolume = 0.65`). `MpcShowAllScores` is `false`.
 
 ---
 
@@ -99,6 +122,24 @@
 | `v3.2.1` | `21.3s` | **`25%`** | `17.2` | `45°` | — | `0` | `0` | **`13.6s` zero dmg (`56.8–70.0 u/s`)**, chased `WILL+` to `7u` |
 | `v3.2.4` | `15.8s+` | `17%+` | `16.6` | `41°` | — | `0` | `0` | **`0.0` plant dmg** past `haz=4(11u)` & `haz=5(13u)` |
 | `v3.2.5` | `19.2s` | `17%` | `4.2` | `44°` | — | `0` | `0` | **`WILL+` tracked `171 → 12u d=(6, 1, 11)`**; missed slightly high/right when `Escape` pulled `-0.09,-0.55` |
+| `v4.0-mpc1` | `18.9s` | `19%` | `15.9` | `44.3°` | `0.00` | `0` | `0` | First 10s MPC (18 plans); exposed receding-horizon pitch-pump |
+| `v4.0-mpc2` | `34.6s` | `27%` | `0.2` | `45.3°` | `1.00` | `0` | `0` | 20 plans; `33.7s` dmg-free, stalled on nose-up tail |
+| `v4.0-mpc3` | `31.5s` | `38%` | `47.5` | `45°` | `0.00` | `0` | `0` | 24 diverse plans; `50–70 u/s`, `tm=0s` after 3 scrapes |
+| `v4.0-mpc4` | `29.6s` | `36%` | `41.6` | `36.2°` | `0.00` | `0` | **`1`** | Seam-safe `SphereCast`: **first `WILL+` collected & used** (`29.6s` dmg-free!) |
+| `v4.0-mpc5` | `53.3s` | `54%` | `34.8` | `40°` | `0.00` | `6` | **`2`** | Per-step hazards + floor-skim margin; `48s` dmg-free, `tm=0s` |
+| `v4.0-mpc6` | `76.7s` | `41%` | `0.9` | `42.3°` | `0.94` | **`86`** | **`2`** | Dynamic `GEM-RUN`/`PWR-RUN` chaining (`maxSpd=35` starter plane); **`75.8s` dmg-free!** |
+| `v4.0-mpc7` | `59.4s` | `43%` | `21.0` | `39°` | `0.00` | `33` | **`2`** | `Plane_3` (`maxSpd=47.5`, `39s` start, 7 tutorials suppressed); **`0` dmg entire run!** |
+| `v4.0-mpc8` | **`67.9s`** | **`56%`** | **`24.8`** | `39°` | `0.00` | **`58`** | **`4`** | **Speed-loss penalty + crash-gated low-time ramp + clean viz**: **`0` dmg, `0` collisions, `4` `WILL+`, `58` gems, `tm=0s`!** |
+| `v4.0-mpc9` | `61.3s` | `52%` | — | `39°` | `0.00` | **`58`** | `3` | **Plan commit hysteresis (`12.5 Hz` calm / `50 Hz` urgent)**: smooth holds, **`0` dmg, `0` collisions**, `43.7–47.5 u/s`, `tm=0s` |
+| `v4.0-mpc10` | `31.5s` | `25%` | `16.8` | `39°` | — | `0` | `1` | `GEM-CLU` + `_collectRange * 0.88` (`3.17u`): starved sparse rollouts of gem hits |
+| `v4.0-mpc11` | `54.7s` | `42%` | `28.7` | `43°` | `0.00` | **`68`** | `2` | **`WILL+` speed-loss cancel + `maxSpd*1.18` + exact `3.60u` + prox + `lift=2.21`**: hit `Jungle_Rock_Big` on `c=0.7s` dive bias |
+| `v4.0-mpc12` | `48.2s` | `33%` | `2.0` | `42.6°` | `0.67` | `58` | `1` | `survScale` + wall-normal penalty; `WILL+` stall-pen relaxation let `p=+27°` stall |
+| `v4.0-mpc13` | `53.3s` | `35%` | `1.6` | `42.6°` | `0.82` | **`87`** | `0` | Full stall/minSpd guard restored; instinctive flare overrode low gem skim into `+27°` stall |
+| `v4.0-mpc14` | `65.5s` | `53%` | — | — | `0.00` | `48` | `2` | Tightened flare + steep-climb guard: **`0` dmg, `0` stalls**, `tm=0s` |
+| `v4.0-mpc17` | `76.0s` | `61%` | `25.5` | `42.0°` | `0.00` | **`93`** | `3` | Precomputed density + fast-path + `Repaint`-only GUI (`2.6–6.5 ms`) + shorter seeker windows |
+| `v4.0-mpc19` | `65.2s` | `53%` | — | — | `0.00` | `74` | **`4`** | **`castRadius = 1.65/1.55/1.45u`**: `GEM-RUN`/`GEM-CLU` jumped from `c=1.2s, g=0` to **`c=5–10s, g=13–27`**, **`4/4` `WILL+`** |
+| `v4.0-mpc20` | `69.5s` | `54%` | `25.3` | `42.6°` | `0.00` | `83` | `1` | Low-AGL `-8°` dive clamp + `10+` gem commit shield; found `-12s` plant bite regression (`8.5u` core) |
+| **`v4.0-mpc21`** | **`137.8s`** | **`100%`** | **`21.5`** | — | **`0.00`** | **`113`** | **`3` `WILL+` + `1` `LEAP`** | **Restored `12.5u` plant core (`210f * nearBoost`) + `replanStride=3` near hazards: `0` damage, `0` collisions, `0` stalls, `tm=7s` left, `3.0–6.6 ms` replans!** |
 
 *(For reference, Chapter 1 on `v1.4.0` collected **78 Time gems** in 17s with `55.0s` timer capped, `0` stalls, and live GPWS callouts firing while AP engaged.)*
 

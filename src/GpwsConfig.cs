@@ -206,8 +206,8 @@ namespace LifeslideGPWS
                 "Forward physics simulation horizon (seconds) for candidate MPC plans.");
             ApMpcSimDtNear = config.Bind("Autopilot", "MpcSimDtNear", 0.08f,
                 "Near-field MPC physics integration timestep (seconds, 0..2s); scales up smoothly farther out.");
-            ApMpcShowAllScores = config.Bind("Autopilot", "MpcShowAllScores", true,
-                "Show projected score labels on all candidate MPC trajectories in the 3D view.");
+            ApMpcShowAllScores = config.Bind("Autopilot", "MpcShowAllScores", false,
+                "Show projected floating score text labels on candidate MPC trajectories in the 3D view (off by default to reduce clutter; scores remain in the leaderboard).");
 
             MuteKey = config.Bind("Hotkeys", "MuteKey", KeyCode.F7,
                 "Toggle GPWS audio mute.");
