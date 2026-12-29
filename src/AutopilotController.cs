@@ -2623,8 +2623,10 @@ namespace LifeslideGPWS
                         res.PointCount = 1;
                     }
 
-                    float manDurScale = Mathf.Clamp(56f / Mathf.Max(28f, physParams.Maneuverability), 0.90f, 1.45f);
-                    float olDur = (spec.Mode == 4 || spec.Mode == 5) ? (spec.OpenLoopDur * manDurScale) : spec.OpenLoopDur;
+                    float manDurScale = Mathf.Clamp(56f / Mathf.Max(28f, physParams.Maneuverability), 0.90f, 1.38f);
+                    // Cap climb-only open-loop duration tighter so slow planes never balloon to +29 deg stalls
+                    float climbCap = (spec.OpenLoopCmd.y < -0.50f) ? 1.05f : 1.38f;
+                    float olDur = (spec.Mode == 4 || spec.Mode == 5) ? (spec.OpenLoopDur * Mathf.Min(manDurScale, climbCap)) : spec.OpenLoopDur;
                     float st2Dur = (spec.Mode == 5) ? (spec.Stage2Dur * manDurScale) : spec.Stage2Dur;
 
                     // Roll out physics to horizon (10s)
@@ -2927,6 +2929,15 @@ namespace LifeslideGPWS
                     res.AvgSpeed = stepCount > 0 ? (sumSpeed / stepCount) : speed;
                     res.EndSpeed = sim.Vel.magnitude;
 
+                    // Time-normalize cumulative running penalties so crashing early (c=0.2s) can NEVER beat
+                    // surviving longer (c=5.2s) outside maxAllowedLat/ceilH, and long GEM-RUN rollouts aren't
+                    // buried at -1100 by post-gem penalties!
+                    float aliveDur = Mathf.Max(0.45f, res.Crashed ? res.CrashTime : t);
+                    float penNorm = Mathf.Clamp(4.0f / aliveDur, 0.45f, 3.0f);
+                    latPenalty *= penNorm;
+                    altPenalty *= penNorm;
+                    if (stallPenalty > 420f) stallPenalty = 420f;
+
                     // --- Physics-Based Objective Score ---
                     // Convex time-weighted crash penalty: imminent crashes (< 3s) are catastrophic,
                     // whereas a crisp high-speed canyon line surviving 7.5s beats a stalling sky-climb!
@@ -3124,12 +3135,18 @@ namespace LifeslideGPWS
             float nosePitchUpDegNow = Mathf.Asin(Mathf.Clamp(trs.forward.y, -1f, 1f)) * Mathf.Rad2Deg;
             if (curAgl < 4.5f && vel.y < -9.0f && speed > maxSpd * 0.56f && nosePitchUpDegNow < 6f)
                 targetCmd.y = Mathf.Min(targetCmd.y, -0.55f);
-            // Hard anti-stall ceiling: when already nose-high (>= +14 deg) and slow (< 78% maxSpeed),
-            // prevent commanding even steeper climb — and gently lower nose past +19 deg to avoid ballooning into ridges!
+            // Hard anti-stall & low-energy recovery (real-aviation: push nose gently down to regain airspeed!):
+            // Prevent +25..+29 deg zoom-climb balloons and stop holding +9..+12 deg pitch below 66% maxSpd.
+            if (curAgl > 2.5f && speed < maxSpd * 0.85f && targetCmd.y < -0.68f && best.CrashTime > 1.4f)
+                targetCmd.y = -0.68f;
+            if (curAgl > 2.2f && nosePitchUpDegNow >= 4f && speed < maxSpd * 0.66f && targetCmd.y < 0.28f)
+                targetCmd.y = 0.28f;
+            if (curAgl > 2.5f && nosePitchUpDegNow >= 8f && speed < maxSpd * 0.72f && targetCmd.y < 0f)
+                targetCmd.y = 0f;
             if (curAgl > 2.5f && nosePitchUpDegNow >= 14f && speed < maxSpd * 0.78f && targetCmd.y < 0f)
                 targetCmd.y = 0f;
-            if (curAgl > 3.5f && nosePitchUpDegNow >= 19f && speed < maxSpd * 0.76f && targetCmd.y < 0.22f)
-                targetCmd.y = 0.22f;
+            if (curAgl > 3.5f && nosePitchUpDegNow >= 18f && speed < maxSpd * 0.76f && targetCmd.y < 0.28f)
+                targetCmd.y = 0.28f;
             bool urgentTurn = best.CrashTime < 2.5f || best.HitHazard || best.CollectedWill || best.Index >= 9;
             float cmdRate = urgentTurn ? 26f : 18f;
             _smoothedCommand = Vector2.Lerp(_lastCommand, targetCmd, Mathf.Clamp01(dt * cmdRate));
