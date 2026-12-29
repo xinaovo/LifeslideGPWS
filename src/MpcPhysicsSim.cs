@@ -23,6 +23,7 @@ namespace LifeslideGPWS
         public float HoopProxScore;
         public bool CollectedWill;
         public bool CollectedKnowledge;
+        public float MinKnowledgeDist;
         public float MinWillDist;
         public float WillCollectChance;
         public float GemProxScore;

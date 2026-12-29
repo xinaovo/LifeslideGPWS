@@ -2572,6 +2572,7 @@ namespace LifeslideGPWS
                     res.HoopProxScore = 0f;
                     res.CollectedWill = false;
                     res.CollectedKnowledge = false;
+                    res.MinKnowledgeDist = 999f;
                     res.MinWillDist = 999f;
                     res.WillCollectChance = 0f;
                     res.GemProxScore = 0f;
@@ -2697,12 +2698,14 @@ namespace LifeslideGPWS
                             else
                                 cmd = ComputeSplineFollowSteer(ref sim, hasSpline, splineCount, ref splineCursor, spec.FollowLat, spec.FollowAlt);
                         }
-                        else if (seekPwrActive && t < 3.8f)
+                        else if (seekPwrActive && t < (needKnowledgeGate ? 5.0f : 3.8f))
                         {
-                            // Hunt reachable powerups (~180u, prioritizing WILL+), then return smoothly to the spline!
+                            // Hunt reachable powerups (~180u, prioritizing Knowledge for locked gates, then WILL+)!
                             Vector3 pTgt;
                             if (FindNextSimPowerup(ref sim, stamp, hazardCount, out pTgt))
-                                cmd = ComputeMpcBodySteer(ref sim, pTgt, 0.044f, 0.042f);
+                                cmd = needKnowledgeGate
+                                    ? ComputeMpcBodySteer(ref sim, pTgt, 0.056f, 0.058f)
+                                    : ComputeMpcBodySteer(ref sim, pTgt, 0.044f, 0.042f);
                             else
                                 cmd = ComputeSplineFollowSteer(ref sim, hasSpline, splineCount, ref splineCursor, spec.FollowLat, spec.FollowAlt);
                         }
@@ -2793,13 +2796,13 @@ namespace LifeslideGPWS
                         float estAgl = sim.Pos.y - approxFloorY;
                         // Keep plane in the productive canyon band; discourage soaring high when low on time!
                         bool chasingHoop = (_simHoopCount > 0);
-                        bool chasingItemLow = (spec.Mode == 2 || spec.Mode == 3 || spec.Mode == 6) && (res.GemsPredicted > 0 || res.GemProxScore > 1.2f || res.PowerupsPredicted > 0 || res.MinWillDist < 18f || seekPwrActive || chasingHoop);
-                        float ceilH = chasingHoop ? 65f : ((remainingTime < 15f) ? 16.5f : ((remainingTime < 32f) ? 24f : 27f));
-                        float ceilW = chasingHoop ? 0.15f : ((remainingTime < 15f) ? 3.20f : ((remainingTime < 32f) ? 1.65f : 0.85f));
-                        if (estAgl > ceilH)
+                        bool chasingItemLow = (spec.Mode == 2 || spec.Mode == 3 || spec.Mode == 6) && (res.GemsPredicted > 0 || res.GemProxScore > 1.2f || res.PowerupsPredicted > 0 || res.MinWillDist < 18f || seekPwrActive || chasingHoop || (needKnowledgeGate && spec.Mode == 3));
+                        float ceilH = chasingHoop ? 65f : ((remainingTime < 24f) ? 15.5f : ((remainingTime < 34f) ? 21.5f : 27f));
+                        float ceilW = chasingHoop ? 0.15f : ((remainingTime < 24f) ? 3.80f : ((remainingTime < 34f) ? 2.00f : 0.85f));
+                        if (estAgl > ceilH && !res.CollectedWill && res.GemsPredicted == 0)
                             altPenalty += (estAgl - ceilH) * simDt * ceilW;
                         else if (estAgl < 6.8f && !res.CollectedWill && !chasingItemLow)
-                            altPenalty += (6.8f - estAgl) * simDt * (estAgl < 3.5f ? 11.5f : 5.2f);
+                            altPenalty += (6.8f - estAgl) * simDt * ((remainingTime < 22f) ? (estAgl < 3.5f ? 8.5f : 3.2f) : (estAgl < 3.5f ? 11.5f : 5.2f));
                         else if (estAgl < 2.6f)
                             altPenalty += (2.6f - estAgl) * simDt * 10.0f;
                         else if (estAgl < 4.5f && sim.Vel.y < -4f)
@@ -2943,6 +2946,9 @@ namespace LifeslideGPWS
                         {
                             survScore *= 0.35f;
                         }
+                        // Grabbing Knowledge when a locked gate blocks the path ahead IS how you clear the crash!
+                        if (needKnowledgeGate && res.CollectedKnowledge && res.CrashTime >= 1.0f)
+                            survScore = 10f;
                     }
                     else
                     {
@@ -3022,10 +3028,12 @@ namespace LifeslideGPWS
                     if (res.CollectedWill) itemScore += 145f;
                     else if (willChance > 0.05f) itemScore += willChance * 72f;
                     int otherPwr = res.PowerupsPredicted - (res.CollectedWill ? 1 : 0);
-                    if (otherPwr > 0) itemScore += otherPwr * (res.CollectedKnowledge && needKnowledgeGate ? 240f : 30f);
+                    if (otherPwr > 0) itemScore += otherPwr * (res.CollectedKnowledge && needKnowledgeGate ? 680f : 30f);
+                    else if (needKnowledgeGate && res.MinKnowledgeDist < 18.0f && (!res.Crashed || res.CrashTime >= 1.0f))
+                        itemScore += Mathf.Clamp01(Mathf.InverseLerp(18.0f, 3.8f, res.MinKnowledgeDist)) * ((spec.Mode == 3) ? 320f : 140f);
                     // Never let high gem/item rewards mask an imminent crash (< 3.0s) or a stalling dive-out (< 38% maxSpeed)!
                     // Exception: grabbing Knowledge when a locked gate blocks the path ahead IS how you clear the crash!
-                    if (res.Crashed && res.CrashTime < 3.0f && !(res.CollectedKnowledge && needKnowledgeGate && res.CrashTime >= 1.2f))
+                    if (res.Crashed && res.CrashTime < 3.0f && !(res.CollectedKnowledge && needKnowledgeGate && res.CrashTime >= 0.9f))
                         itemScore *= Mathf.Clamp01((res.CrashTime - 1.2f) / 1.8f);
                     float minSpdRatio = res.MinSpeed / Mathf.Max(10f, physParams.MaxSpeed);
                     if (minSpdRatio < 0.42f && !res.CollectedWill)
@@ -3599,7 +3607,9 @@ namespace LifeslideGPWS
                     b.z >= _simPwrMin.z - pPad && b.z <= _simPwrMax.z + pPad &&
                     b.y >= _simPwrMin.y - pPad && b.y <= _simPwrMax.y + pPad)
                 {
-                    const float pwrPickupSq = 5.4f * 5.4f;
+                    // Match real Powerup trigger radius (~3.6-4.0u) so MPC never grazes 5u past Knowledge or WILL+!
+                    const float pwrPickupSq = 3.8f * 3.8f;
+                    const float willNearSq = 5.6f * 5.6f;
                     for (int i = 0; i < _simPwrCount; i++)
                     {
                         if (_simPwrStamp[i] == stamp) continue;
@@ -3608,7 +3618,10 @@ namespace LifeslideGPWS
                         float dSq = PointToSegmentDistSq(pp, a, b);
                         if (_simPwrType[i] == Powerup.PowerupType.Will && dSq < res.MinWillDist * res.MinWillDist)
                             res.MinWillDist = Mathf.Sqrt(dSq);
-                        if (dSq <= pwrPickupSq)
+                        else if (_simPwrType[i] == Powerup.PowerupType.Knowledge && dSq < res.MinKnowledgeDist * res.MinKnowledgeDist)
+                            res.MinKnowledgeDist = Mathf.Sqrt(dSq);
+                        float hitSq = (_simPwrType[i] == Powerup.PowerupType.Will) ? willNearSq : pwrPickupSq;
+                        if (dSq <= hitSq)
                         {
                             _simPwrStamp[i] = stamp;
                             res.PowerupsPredicted++;
@@ -3623,6 +3636,7 @@ namespace LifeslideGPWS
                             else if (_simPwrType[i] == Powerup.PowerupType.Knowledge)
                             {
                                 res.CollectedKnowledge = true;
+                                res.MinKnowledgeDist = 0f;
                             }
                         }
                     }
