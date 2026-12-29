@@ -98,6 +98,17 @@ namespace LifeslideGPWS
                     _autoTestCampaignGoalIdx = 8;
                     _autoTestTargetLevel = "0";
                 }
+                else if (_autoTestTargetLevel.StartsWith("CAMPAIGN", StringComparison.OrdinalIgnoreCase))
+                {
+                    string[] parts = _autoTestTargetLevel.Substring(8).Split('-');
+                    int sIdx, gIdx;
+                    if (parts.Length == 2 && int.TryParse(parts[0], out sIdx) && int.TryParse(parts[1], out gIdx))
+                    {
+                        _autoTestCampaignMode = true;
+                        _autoTestCampaignGoalIdx = gIdx;
+                        _autoTestTargetLevel = sIdx.ToString();
+                    }
+                }
                 _autoTestStartTime = Time.unscaledTime;
                 _audio.ForceMuteAudio = true; // silence speaker in memory only (NEVER alters user cfg!)
                 Logger.LogInfo(string.Format("AUTOTEST: Enabled (targetLevel='{0}', campaign={1}, goalIdx={2})", _autoTestTargetLevel, _autoTestCampaignMode, _autoTestCampaignGoalIdx));

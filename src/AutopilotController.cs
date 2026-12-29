@@ -1459,8 +1459,23 @@ namespace LifeslideGPWS
                         shouldUse = true;
                     break;
                 case Powerup.PowerupType.Knowledge:
-                    if (!emergencyMode && centerClearance >= 0.50f && _heldPowerupTimer >= 1.8f)
-                        shouldUse = true;
+                    // Fire Knowledge IMMEDIATELY when a locked non-automatic Unlockable gate is inside unlockRange!
+                    // (Never waste it early out of range — Pain_gate requires firing Knowledge on approach!)
+                    if (Unlockable.instances != null)
+                    {
+                        Vector3 pPos = _playerPowerups != null ? _playerPowerups.transform.position : Vector3.zero;
+                        for (int ui = 0; ui < Unlockable.instances.Count; ui++)
+                        {
+                            Unlockable ul = Unlockable.instances[ui];
+                            if (ul == null || ul.isAutomatic || ul.unlocked) continue;
+                            float d = Vector3.Distance(pPos, ul.transform.position);
+                            if (d <= ul.unlockRange * 0.97f)
+                            {
+                                shouldUse = true;
+                                break;
+                            }
+                        }
+                    }
                     break;
             }
 
@@ -2532,6 +2547,7 @@ namespace LifeslideGPWS
                     : Vector3.up;
 
                 Vector2 prevCmd = _lastCommand;
+                bool needKnowledgeGate = HasLockedManualUnlockableAhead(pos, fwd);
                 int bestIdx = 1;
                 float bestScore = -999999f;
 
@@ -2555,6 +2571,7 @@ namespace LifeslideGPWS
                     res.MinHoopDist = 999f;
                     res.HoopProxScore = 0f;
                     res.CollectedWill = false;
+                    res.CollectedKnowledge = false;
                     res.MinWillDist = 999f;
                     res.WillCollectChance = 0f;
                     res.GemProxScore = 0f;
@@ -2605,6 +2622,10 @@ namespace LifeslideGPWS
                         res.PointCount = 1;
                     }
 
+                    float manDurScale = Mathf.Clamp(56f / Mathf.Max(28f, physParams.Maneuverability), 0.90f, 1.45f);
+                    float olDur = (spec.Mode == 4 || spec.Mode == 5) ? (spec.OpenLoopDur * manDurScale) : spec.OpenLoopDur;
+                    float st2Dur = (spec.Mode == 5) ? (spec.Stage2Dur * manDurScale) : spec.Stage2Dur;
+
                     // Roll out physics to horizon (10s)
                     while (t < horizon && !res.Crashed)
                     {
@@ -2617,15 +2638,15 @@ namespace LifeslideGPWS
                         {
                             cmd = prevCmd;
                         }
-                        else if (spec.Mode == 4 && t < spec.OpenLoopDur)
+                        else if (spec.Mode == 4 && t < olDur)
                         {
                             cmd = spec.OpenLoopCmd;
                         }
-                        else if (spec.Mode == 5 && t < spec.OpenLoopDur)
+                        else if (spec.Mode == 5 && t < olDur)
                         {
                             cmd = spec.OpenLoopCmd;
                         }
-                        else if (spec.Mode == 5 && t < (spec.OpenLoopDur + spec.Stage2Dur))
+                        else if (spec.Mode == 5 && t < (olDur + st2Dur))
                         {
                             cmd = spec.Stage2Cmd;
                         }
@@ -2778,7 +2799,7 @@ namespace LifeslideGPWS
                         if (estAgl > ceilH)
                             altPenalty += (estAgl - ceilH) * simDt * ceilW;
                         else if (estAgl < 6.8f && !res.CollectedWill && !chasingItemLow)
-                            altPenalty += (6.8f - estAgl) * simDt * (estAgl < 3.5f ? 8.5f : 3.2f);
+                            altPenalty += (6.8f - estAgl) * simDt * (estAgl < 3.5f ? 11.5f : 5.2f);
                         else if (estAgl < 2.6f)
                             altPenalty += (2.6f - estAgl) * simDt * 10.0f;
                         else if (estAgl < 4.5f && sim.Vel.y < -4f)
@@ -3001,9 +3022,10 @@ namespace LifeslideGPWS
                     if (res.CollectedWill) itemScore += 145f;
                     else if (willChance > 0.05f) itemScore += willChance * 72f;
                     int otherPwr = res.PowerupsPredicted - (res.CollectedWill ? 1 : 0);
-                    if (otherPwr > 0) itemScore += otherPwr * 30f;
+                    if (otherPwr > 0) itemScore += otherPwr * (res.CollectedKnowledge && needKnowledgeGate ? 240f : 30f);
                     // Never let high gem/item rewards mask an imminent crash (< 3.0s) or a stalling dive-out (< 38% maxSpeed)!
-                    if (res.Crashed && res.CrashTime < 3.0f)
+                    // Exception: grabbing Knowledge when a locked gate blocks the path ahead IS how you clear the crash!
+                    if (res.Crashed && res.CrashTime < 3.0f && !(res.CollectedKnowledge && needKnowledgeGate && res.CrashTime >= 1.2f))
                         itemScore *= Mathf.Clamp01((res.CrashTime - 1.2f) / 1.8f);
                     float minSpdRatio = res.MinSpeed / Mathf.Max(10f, physParams.MaxSpeed);
                     if (minSpdRatio < 0.42f && !res.CollectedWill)
@@ -3059,6 +3081,7 @@ namespace LifeslideGPWS
                     MpcPlanResult cur = _mpcPlans[_mpcCommittedIdx];
                     MpcPlanResult chal = _mpcPlans[bestIdx];
                     bool curDanger = (cur.Crashed && cur.CrashTime < 2.2f)
+                                  || (cur.Crashed && (!chal.Crashed || chal.CrashTime > cur.CrashTime + 0.45f))
                                   || (cur.HitHazard && cur.HazardTime < 2.2f && !chal.HitHazard);
                     bool bigGemGrab = (remainingTime < 34f) && (!chal.Crashed || chal.CrashTime >= 3.5f) && (chal.GemsPredicted >= cur.GemsPredicted + 5);
                     float margin = (_mpcCommitTimer < 0.45f)
@@ -3478,6 +3501,20 @@ namespace LifeslideGPWS
             return found;
         }
 
+        private bool HasLockedManualUnlockableAhead(Vector3 planePos, Vector3 fwd)
+        {
+            if (Unlockable.instances == null || Unlockable.instances.Count == 0) return false;
+            for (int i = 0; i < Unlockable.instances.Count; i++)
+            {
+                Unlockable ul = Unlockable.instances[i];
+                if (ul == null || ul.isAutomatic || ul.unlocked) continue;
+                Vector3 d = ul.transform.position - planePos;
+                if (d.sqrMagnitude <= 450f * 450f && Vector3.Dot(d, fwd) > -10f)
+                    return true;
+            }
+            return false;
+        }
+
         private bool FindNextSimPowerup(ref MpcPhysicsState sim, int stamp, int hazardCount, out Vector3 targetPos)
         {
             targetPos = Vector3.zero;
@@ -3485,6 +3522,7 @@ namespace LifeslideGPWS
             float bestScore = float.MinValue;
             bool found = false;
 
+            bool needKnowledge = HasLockedManualUnlockableAhead(sim.Pos, bfwd);
             for (int i = 0; i < _simPwrCount; i++)
             {
                 if (_simPwrStamp[i] == stamp) continue;
@@ -3507,8 +3545,9 @@ namespace LifeslideGPWS
                 }
                 if (inPlant) continue;
 
-                float typeBonus = (_simPwrType[i] == Powerup.PowerupType.Will) ? 85f
-                    : ((_simPwrType[i] == Powerup.PowerupType.Leap) ? 35f : 25f);
+                float typeBonus = (_simPwrType[i] == Powerup.PowerupType.Knowledge && needKnowledge) ? 185f
+                    : ((_simPwrType[i] == Powerup.PowerupType.Will) ? 85f
+                    : ((_simPwrType[i] == Powerup.PowerupType.Leap) ? 35f : 25f));
                 float sc = typeBonus + fDot * 45f - dist * 0.38f;
                 if (sc > bestScore)
                 {
@@ -3580,6 +3619,10 @@ namespace LifeslideGPWS
                                 sim.WillBoostTimer = 2.6f;
                                 Vector3 bfwd = sim.Rot * Vector3.forward;
                                 sim.Vel = Vector3.ClampMagnitude(sim.Vel + bfwd * 14f, maxSpeed * 1.18f);
+                            }
+                            else if (_simPwrType[i] == Powerup.PowerupType.Knowledge)
+                            {
+                                res.CollectedKnowledge = true;
                             }
                         }
                     }
