@@ -3173,9 +3173,12 @@ namespace LifeslideGPWS
                 targetCmd.y = 0f;
             if (safeToRecoverEnergy && curAgl > 7.5f && nosePitchUpDegNow >= 18f && speed < maxSpd * 0.76f && targetCmd.y < 0.26f)
                 targetCmd.y = 0.26f;
-            // Absolute back-flip/stall guard even near terrain
-            if (nosePitchUpDegNow >= 24f && speed < maxSpd * 0.62f && targetCmd.y < 0f)
+            // Backside-of-power-curve guard: never keep pulling nose UP past +14 deg when slow (< 60% maxSpd),
+            // even near terrain (pulling deeper kills lift and guarantees a stall into the slope!).
+            if (nosePitchUpDegNow >= 14f && speed < maxSpd * 0.60f && targetCmd.y < 0f)
                 targetCmd.y = 0f;
+            if (nosePitchUpDegNow >= 18f && speed < maxSpd * 0.68f && targetCmd.y < 0.12f)
+                targetCmd.y = 0.12f;
             bool urgentTurn = best.CrashTime < 2.5f || best.HitHazard || best.CollectedWill || best.Index >= 9;
             float cmdRate = urgentTurn ? 26f : 18f;
             _smoothedCommand = Vector2.Lerp(_lastCommand, targetCmd, Mathf.Clamp01(dt * cmdRate));
