@@ -33,6 +33,9 @@ namespace LifeslideGPWS
         // Automated zero-intervention test harness (only active when LIFESLIDE_GPWS_AUTOTEST=1)
         private bool _autoTestActive = false;
         private string _autoTestTargetLevel = string.Empty;
+        private bool _autoTestCampaignMode = false;
+        private int _autoTestCampaignGoalIdx = 8;
+        private int _autoTestLevelsCleared = 0;
         private int _autoTestStartLevelIdx = -1;
         private string _autoTestStartLevelTitle = string.Empty;
         private bool _autoTestTriggeredLoad = false;
@@ -89,9 +92,15 @@ namespace LifeslideGPWS
             {
                 _autoTestActive = true;
                 _autoTestTargetLevel = System.Environment.GetEnvironmentVariable("LIFESLIDE_GPWS_AUTOTEST_LEVEL") ?? string.Empty;
+                if (string.Equals(_autoTestTargetLevel, "CAMPAIGN8", StringComparison.OrdinalIgnoreCase))
+                {
+                    _autoTestCampaignMode = true;
+                    _autoTestCampaignGoalIdx = 8;
+                    _autoTestTargetLevel = "0";
+                }
                 _autoTestStartTime = Time.unscaledTime;
                 _audio.ForceMuteAudio = true; // silence speaker in memory only (NEVER alters user cfg!)
-                Logger.LogInfo(string.Format("AUTOTEST: Enabled (targetLevel='{0}')", _autoTestTargetLevel));
+                Logger.LogInfo(string.Format("AUTOTEST: Enabled (targetLevel='{0}', campaign={1}, goalIdx={2})", _autoTestTargetLevel, _autoTestCampaignMode, _autoTestCampaignGoalIdx));
             }
 
             Logger.LogInfo(string.Format(
@@ -208,7 +217,8 @@ namespace LifeslideGPWS
             if (_autoTestQuitSent) return;
 
             float elapsed = Time.unscaledTime - _autoTestStartTime;
-            if (elapsed > 240f)
+            float maxElapsed = _autoTestCampaignMode ? 1200f : 260f;
+            if (elapsed > maxElapsed)
             {
                 FinishAutoTest("TIMEOUT");
                 return;
@@ -239,6 +249,24 @@ namespace LifeslideGPWS
 
                 if (!_autoTestFlightStarted)
                 {
+                    if (_autoTestCampaignMode && _autoTestStartLevelIdx >= 0 && curLvlIdx > _autoTestStartLevelIdx)
+                    {
+                        _autoTestLevelsCleared++;
+                        Logger.LogInfo(string.Format(
+                            "AUTOTEST: LEVEL COMPLETED (post-load)!! [{0}] '{1}' -> [{2}] '{3}' (cleared={4}, gems={5}, pwr={6}, dmg={7:F1})",
+                            _autoTestStartLevelIdx, _autoTestStartLevelTitle, curLvlIdx, curLvlTitle,
+                            _autoTestLevelsCleared, _autoTestMaxTimeGems, _autoTestMaxPowerupsUsed, _autoTestTotalDamage));
+                        if (curLvlIdx >= _autoTestCampaignGoalIdx)
+                        {
+                            _autoTestCompletedLevel = true;
+                            FinishAutoTest("CAMPAIGN_8_COMPLETED");
+                            return;
+                        }
+                        _autoTestMaxTimeGems = 0;
+                        _autoTestMaxPowerupsUsed = 0;
+                        _autoTestDamageEvents = 0;
+                        _autoTestTotalDamage = 0f;
+                    }
                     _autoTestFlightStarted = true;
                     _autoTestStartLevelIdx = curLvlIdx;
                     _autoTestStartLevelTitle = curLvlTitle;
@@ -268,11 +296,31 @@ namespace LifeslideGPWS
                 }
                 else if (_autoTestStartLevelIdx >= 0 && curLvlIdx > _autoTestStartLevelIdx)
                 {
-                    _autoTestCompletedLevel = true;
+                    _autoTestLevelsCleared++;
                     Logger.LogInfo(string.Format(
-                        "AUTOTEST: LEVEL COMPLETED!! [{0}] '{1}' -> [{2}] '{3}' at t={4:F2}s",
-                        _autoTestStartLevelIdx, _autoTestStartLevelTitle, curLvlIdx, curLvlTitle, _autoTestFlightTime));
-                    FinishAutoTest("LEVEL_COMPLETED");
+                        "AUTOTEST: LEVEL COMPLETED!! [{0}] '{1}' -> [{2}] '{3}' at t={4:F2}s (cleared={5}, gems={6}, pwr={7}, dmg={8:F1})",
+                        _autoTestStartLevelIdx, _autoTestStartLevelTitle, curLvlIdx, curLvlTitle,
+                        _autoTestFlightTime, _autoTestLevelsCleared, _autoTestMaxTimeGems, _autoTestMaxPowerupsUsed, _autoTestTotalDamage));
+                    if (_autoTestCampaignMode && curLvlIdx < _autoTestCampaignGoalIdx)
+                    {
+                        _autoTestStartLevelIdx = curLvlIdx;
+                        _autoTestStartLevelTitle = curLvlTitle;
+                        _autoTestFlightTime = 0f;
+                        _autoTestLogTimer = 0f;
+                        _autoTestDeaths = 0;
+                        _autoTestMaxTimeGems = 0;
+                        _autoTestMaxPowerupsUsed = 0;
+                        _autoTestDamageEvents = 0;
+                        _autoTestTotalDamage = 0f;
+                        _autoTestMinSpeed = 999f;
+                        _autoTestMinAgl = 999f;
+                        _autoTestMaxAbsBank = 0f;
+                        _autoTestMaxStall = 0f;
+                        _autopilot.Reset();
+                        return;
+                    }
+                    _autoTestCompletedLevel = true;
+                    FinishAutoTest(_autoTestCampaignMode ? "CAMPAIGN_8_COMPLETED" : "LEVEL_COMPLETED");
                     return;
                 }
 
@@ -344,8 +392,9 @@ namespace LifeslideGPWS
                             }
                             MpcPlanResult bw = (ap.MpcPlans != null && ap.MpcBestIndex >= 0 && ap.MpcBestIndex < ap.MpcPlanCount)
                                 ? ap.MpcPlans[ap.MpcBestIndex] : default(MpcPlanResult);
+                            string hpInfo = ap.HoopCount > 0 ? string.Format(" hp={0}(p={1},d={2:F0})", ap.HoopCount, bw.HoopsPredicted, bw.MinHoopDist) : "";
                             Logger.LogInfo(string.Format(
-                                "AUTOTEST t={0:F1}s prog={1:F0}% st={2} tm={3:F0}s spd={4:F1} agl={5:F1}u p={6:F0} b={7:F0} lat={8:F0} mpc={9}({10:F0} c={11:F1}s g={12} w={13} av={14:F0} end={15:F0} p={16:F0}u hz={17:F0}){18}{29} ms={30:F1} cmd=({19:F2},{20:F2}) haz={21}({22:F0}u) g={23}/{24} pu={25}/{26}{27} pos={28}",
+                                "AUTOTEST t={0:F1}s prog={1:F0}% st={2} tm={3:F0}s spd={4:F1} agl={5:F1}u p={6:F0} b={7:F0} lat={8:F0} mpc={9}({10:F0} c={11:F1}s g={12} w={13} av={14:F0} end={15:F0} p={16:F0}u hz={17:F0}){18}{29} ms={30:F1} cmd=({19:F2},{20:F2}) haz={21}({22:F0}u) g={23}/{24} pu={25}/{26}{27}{31} pos={28}",
                                 _autoTestFlightTime, prog, ap.State,
                                 ap.HasTimeController ? ap.RemainingTime : -1f,
                                 t.SpeedUnits, t.HasGroundBelow ? t.AglUnits : -1f,
@@ -357,7 +406,7 @@ namespace LifeslideGPWS
                                 ap.HazardCount, ap.NearestHazardDist < 900f ? ap.NearestHazardDist : -1f,
                                 ap.TotalTimeGemsAhead, ap.TimeGemsCollected,
                                 ap.PowerupCount, ap.PowerupsUsed, pStr,
-                                ap.PlanePos.ToString("F0"), gInfo, _autopilot.MpcLastReplanMs));
+                                ap.PlanePos.ToString("F0"), gInfo, _autopilot.MpcLastReplanMs, hpInfo));
                         }
                         else
                         {
@@ -430,14 +479,27 @@ namespace LifeslideGPWS
                     : levelName.Trim();
 
                 LifeslideLevel[] all = ld.GetAll();
+                string lvlList = "";
+                for (int i = 0; i < all.Length && i < 16; i++)
+                    lvlList += string.Format(" [{0}:{1}]", i, all[i] != null ? (all[i].title ?? "?") : "null");
+                Logger.LogInfo("AUTOTEST: Levels:" + lvlList);
+
                 int targetIdx = -1;
-                for (int i = 0; i < all.Length; i++)
+                int parsedIdx;
+                if (int.TryParse(levelName.Trim(), out parsedIdx) && parsedIdx >= 0 && parsedIdx < all.Length && all[parsedIdx] != null)
                 {
-                    if (all[i] == null) continue;
-                    string t = all[i].title ?? "";
-                    if (targetIdx < 0 && (string.Equals(t.Trim(), levelName.Trim(), StringComparison.OrdinalIgnoreCase)
-                                       || string.Equals(t.Trim(), lookupKey, StringComparison.OrdinalIgnoreCase)))
-                        targetIdx = i;
+                    targetIdx = parsedIdx;
+                }
+                else
+                {
+                    for (int i = 0; i < all.Length; i++)
+                    {
+                        if (all[i] == null) continue;
+                        string t = all[i].title ?? "";
+                        if (targetIdx < 0 && (string.Equals(t.Trim(), levelName.Trim(), StringComparison.OrdinalIgnoreCase)
+                                           || string.Equals(t.Trim(), lookupKey, StringComparison.OrdinalIgnoreCase)))
+                            targetIdx = i;
+                    }
                 }
 
                 if (targetIdx < 0)
@@ -470,9 +532,16 @@ namespace LifeslideGPWS
             try
             {
                 Array vals = Enum.GetValues(typeof(TutorialType));
+                int marked = 0;
                 for (int i = 0; i < vals.Length; i++)
-                    data.RecordTutorial((TutorialType)vals.GetValue(i), true);
-                Logger.LogInfo(string.Format("AUTOTEST: Marked {0} tutorial prompts as passed in memory (save file NOT modified)", vals.Length));
+                {
+                    TutorialType tt = (TutorialType)vals.GetValue(i);
+                    // Preserve FLIGHT_TUTORIAL_2 (5) so Level 0 (CHAPTER_1_TITLE) keeps its real BirthHoop circle sequence!
+                    if (tt == TutorialType.FLIGHT_TUTORIAL_2) continue;
+                    data.RecordTutorial(tt, true);
+                    marked++;
+                }
+                Logger.LogInfo(string.Format("AUTOTEST: Marked {0} tutorial prompts as passed in memory (kept FLIGHT_TUTORIAL_2 hoops active, save file NOT modified)", marked));
             }
             catch (Exception ex)
             {

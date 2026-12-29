@@ -97,6 +97,7 @@ namespace LifeslideGPWS
                         DrawSensorLattice(cam, plan);
                     DrawHazards(cam, plan);
                     DrawPowerups(cam, plan);
+                    DrawHoops(cam, plan);
                     DrawTimeGems(cam, plan);
                 }
                 if (!plan.UseMpc || !drawFull)
@@ -208,6 +209,22 @@ namespace LifeslideGPWS
                 }
                 DrawLabelAt(new Vector2(p.x - 45f, p.y - 25f),
                     string.Format("{0} {1:F0}u", pw.Label, pw.Distance), c);
+            }
+        }
+
+        private void DrawHoops(Camera cam, AutopilotPlan plan)
+        {
+            if (plan.Hoops == null || plan.HoopCount <= 0) return;
+            Color hoopCol = new Color(0.25f, 0.96f, 1.0f, 0.92f);
+            for (int i = 0; i < plan.HoopCount; i++)
+            {
+                Vector2 p;
+                if (!ProjectToGui(cam, plan.Hoops[i], out p)) continue;
+                float dist = Vector3.Distance(plan.PlanePos, plan.Hoops[i]);
+                float sz = Mathf.Clamp(950f / Mathf.Max(20f, dist), 10f, 44f);
+                DrawRectOutline(new Rect(p.x - sz * 0.5f, p.y - sz * 0.5f, sz, sz), 2.0f, hoopCol);
+                if (i == 0)
+                    DrawLabelAt(new Vector2(p.x - 36f, p.y - sz * 0.5f - 18f), string.Format("HOOP {0:F0}u", dist), hoopCol);
             }
         }
 
@@ -466,6 +483,7 @@ namespace LifeslideGPWS
                 if (mp.CollectedWill) tags += " W+";
                 else if (mp.PowerupsPredicted > 0) tags += " P" + mp.PowerupsPredicted;
                 if (mp.GemsPredicted > 0) tags += " G" + mp.GemsPredicted;
+                if (mp.HoopsPredicted > 0) tags += " H" + mp.HoopsPredicted;
 
                 GUI.Label(new Rect(barX + barW + 6f, ry, 136f, rowH),
                     string.Format("{0:+0;-0;0}{1}", mp.TotalScore, tags), _rowStyle);

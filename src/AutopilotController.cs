@@ -130,6 +130,10 @@ namespace LifeslideGPWS
         public string HeldPowerupLabel;
         public int PowerupsUsed;
 
+        // Hoops (BirthHoop in Level 0, FlightHoop in Space levels)
+        public Vector3[] Hoops;
+        public int HoopCount;
+
         // 7x5 candidate lattice
         public PlannerRaySample[] Rays;
         public int RayCount;
@@ -170,6 +174,7 @@ namespace LifeslideGPWS
         public const int MaxMpcSamples = 48;
         public const int MaxSimGems = 160;
         public const int MaxSimPowerups = 24;
+        public const int MaxSimHoops = 16;
 
         private struct MpcPlanSpec
         {
@@ -254,6 +259,11 @@ namespace LifeslideGPWS
         private int _simPwrCount = 0;
         private Vector3 _simPwrMin = Vector3.zero;
         private Vector3 _simPwrMax = Vector3.zero;
+        private readonly Vector3[] _simHoopPos = new Vector3[MaxSimHoops];
+        private readonly int[] _simHoopStamp = new int[MaxSimHoops];
+        private int _simHoopCount = 0;
+        private Vector3 _simHoopMin = Vector3.zero;
+        private Vector3 _simHoopMax = Vector3.zero;
         private float _mpcLastReplanMs = 0f;
         private float _mpcRemainingTime = 99f;
         private bool _mpcCachedHasSpline = false;
@@ -331,17 +341,24 @@ namespace LifeslideGPWS
             typeof(Collectable).GetField("_collected", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
         private static readonly FieldInfo FiPowerupCanCollect =
             typeof(Powerup).GetField("_canBeCollected", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
+        private static readonly FieldInfo FiBirthHoopPassed =
+            typeof(BirthHoop).GetField("passed", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
+        private static readonly FieldInfo FiFlightHoopPassed =
+            typeof(FlightHoop).GetField("passed", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
         private static readonly MethodInfo MiPlayerPowerupsUse =
             typeof(PlayerPowerups).GetMethod("Use", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
 
-        // Cached scene object lists (refreshed gently every ~0.25-0.4s)
+        // Cached scene object lists (refreshed gently every ~0.75-0.9s)
         private Gems[] _cachedGemGroups = new Gems[0];
         private CarnivorousPlant[] _cachedPlants = new CarnivorousPlant[0];
         private DamageArea[] _cachedDamageAreas = new DamageArea[0];
         private Powerup[] _cachedPowerups = new Powerup[0];
+        private BirthHoop[] _cachedBirthHoops = new BirthHoop[0];
+        private FlightHoop[] _cachedFlightHoops = new FlightHoop[0];
         private float _gemRefreshTimer = 0f;
         private float _hazardRefreshTimer = 0f;
         private float _powerupRefreshTimer = 0f;
+        private float _hoopRefreshTimer = 0f;
         private float _timeRefreshTimer = 0f;
 
         private Gems _lockedStream = null;
@@ -420,9 +437,13 @@ namespace LifeslideGPWS
             _cachedPlants = new CarnivorousPlant[0];
             _cachedDamageAreas = new DamageArea[0];
             _cachedPowerups = new Powerup[0];
+            _cachedBirthHoops = new BirthHoop[0];
+            _cachedFlightHoops = new FlightHoop[0];
+            _simHoopCount = 0;
             _gemRefreshTimer = 0.0f;
             _hazardRefreshTimer = 0.30f;
             _powerupRefreshTimer = 0.60f;
+            _hoopRefreshTimer = 0.10f;
             _timeRefreshTimer = 0f;
             _lockedStream = null;
             _timeController = null;
@@ -1389,6 +1410,8 @@ namespace LifeslideGPWS
                 TargetPowerupPitchDeg = targetPowerupPitchDeg,
                 HeldPowerupLabel = heldLabel,
                 PowerupsUsed = _powerupsUsed,
+                Hoops = _simHoopPos,
+                HoopCount = _simHoopCount,
                 Rays = _rays,
                 RayCount = TotalRays,
                 BestIndex = bestIdx,
@@ -1753,6 +1776,29 @@ namespace LifeslideGPWS
             {
                 _powerupRefreshTimer = 0.90f;
                 _cachedPowerups = UnityEngine.Object.FindObjectsOfType<Powerup>();
+            }
+
+            _hoopRefreshTimer -= dt;
+            if (_hoopRefreshTimer <= 0f)
+            {
+                _hoopRefreshTimer = 0.55f;
+                LevelController curLc = LevelController.current;
+                bool isBirth = (curLc is BirthController) || (curLc != null && curLc.GetType().Name.IndexOf("Birth", StringComparison.OrdinalIgnoreCase) >= 0);
+                if (isBirth || curLc == null)
+                {
+                    _cachedBirthHoops = UnityEngine.Object.FindObjectsOfType<BirthHoop>();
+                    if (_cachedFlightHoops.Length > 0) _cachedFlightHoops = new FlightHoop[0];
+                }
+                else if (SpaceController.instance != null)
+                {
+                    _cachedFlightHoops = UnityEngine.Object.FindObjectsOfType<FlightHoop>();
+                    if (_cachedBirthHoops.Length > 0) _cachedBirthHoops = new BirthHoop[0];
+                }
+                else
+                {
+                    if (_cachedBirthHoops.Length > 0) _cachedBirthHoops = new BirthHoop[0];
+                    if (_cachedFlightHoops.Length > 0) _cachedFlightHoops = new FlightHoop[0];
+                }
             }
 
             if (_storyVitality == null && _timeController == null)
@@ -2505,6 +2551,9 @@ namespace LifeslideGPWS
                     res.HazardTime = horizon;
                     res.GemsPredicted = 0;
                     res.PowerupsPredicted = 0;
+                    res.HoopsPredicted = 0;
+                    res.MinHoopDist = 999f;
+                    res.HoopProxScore = 0f;
                     res.CollectedWill = false;
                     res.MinWillDist = 999f;
                     res.WillCollectChance = 0f;
@@ -2547,6 +2596,7 @@ namespace LifeslideGPWS
                     bool seekGemActive = (spec.Mode == 2) && (_simGemCount > 0);
                     bool seekGemClusterActive = (spec.Mode == 6) && (_simGemCount > 0);
                     bool seekPwrActive = (spec.Mode == 3) && (_simPwrCount > 0);
+                    bool seekHoopActive = (_simHoopCount > 0) && ((spec.Mode == 2 && _simGemCount == 0) || (spec.Mode == 3 && _simPwrCount == 0) || (spec.Mode == 6 && _simGemCount == 0));
 
                     if (res.Points != null && res.Times != null)
                     {
@@ -2578,6 +2628,15 @@ namespace LifeslideGPWS
                         else if (spec.Mode == 5 && t < (spec.OpenLoopDur + spec.Stage2Dur))
                         {
                             cmd = spec.Stage2Cmd;
+                        }
+                        else if (seekHoopActive && t < 5.5f)
+                        {
+                            // Thread cleanly through the nearest unpassed BirthHoop / FlightHoop ring center!
+                            Vector3 hTgt;
+                            if (FindNextSimHoop(ref sim, stamp, out hTgt))
+                                cmd = ComputeMpcBodySteer(ref sim, hTgt, 0.056f, 0.056f);
+                            else
+                                cmd = ComputeSplineFollowSteer(ref sim, hasSpline, splineCount, ref splineCursor, spec.FollowLat, spec.FollowAlt);
                         }
                         else if (seekGemActive && t < 3.2f)
                         {
@@ -2712,9 +2771,10 @@ namespace LifeslideGPWS
                         // Refresh ground distance for aerodynamic cushion cheaply (skip far rays unless close to floor)
                         float estAgl = sim.Pos.y - approxFloorY;
                         // Keep plane in the productive canyon band; discourage soaring high when low on time!
-                        bool chasingItemLow = (spec.Mode == 2 || spec.Mode == 3 || spec.Mode == 6) && (res.GemsPredicted > 0 || res.GemProxScore > 1.2f || res.PowerupsPredicted > 0 || res.MinWillDist < 18f || seekPwrActive);
-                        float ceilH = (remainingTime < 15f) ? 16.5f : ((remainingTime < 32f) ? 24f : 27f);
-                        float ceilW = (remainingTime < 15f) ? 3.20f : ((remainingTime < 32f) ? 1.65f : 0.85f);
+                        bool chasingHoop = (_simHoopCount > 0);
+                        bool chasingItemLow = (spec.Mode == 2 || spec.Mode == 3 || spec.Mode == 6) && (res.GemsPredicted > 0 || res.GemProxScore > 1.2f || res.PowerupsPredicted > 0 || res.MinWillDist < 18f || seekPwrActive || chasingHoop);
+                        float ceilH = chasingHoop ? 65f : ((remainingTime < 15f) ? 16.5f : ((remainingTime < 32f) ? 24f : 27f));
+                        float ceilW = chasingHoop ? 0.15f : ((remainingTime < 15f) ? 3.20f : ((remainingTime < 32f) ? 1.65f : 0.85f));
                         if (estAgl > ceilH)
                             altPenalty += (estAgl - ceilH) * simDt * ceilW;
                         else if (estAgl < 6.8f && !res.CollectedWill && !chasingItemLow)
@@ -2931,6 +2991,13 @@ namespace LifeslideGPWS
                     // Soft proximity shaping bonus for near-missed yellow Time gems (gives smooth gradient to pull toward ribbons!)
                     float proxBonus = Mathf.Min(60f, res.GemProxScore * Mathf.Lerp(2.0f, 5.5f, timeUrgency));
                     itemScore += proxBonus;
+                    // Strong reward for genuinely flying through BirthHoop / FlightHoop circles!
+                    if (res.HoopsPredicted > 0)
+                        itemScore += res.HoopsPredicted * 280f;
+                    if (res.HoopProxScore > 0f)
+                        itemScore += Mathf.Min(110f, res.HoopProxScore * 42f);
+                    if (_simHoopCount > 0 && res.MinHoopDist < 34f)
+                        itemScore += Mathf.Clamp01(1f - res.MinHoopDist / 34f) * 95f;
                     if (res.CollectedWill) itemScore += 145f;
                     else if (willChance > 0.05f) itemScore += willChance * 72f;
                     int otherPwr = res.PowerupsPredicted - (res.CollectedWill ? 1 : 0);
@@ -3148,6 +3215,8 @@ namespace LifeslideGPWS
                 TargetPowerupPitchDeg = targetPowerupPitchDeg,
                 HeldPowerupLabel = heldLabel,
                 PowerupsUsed = _powerupsUsed,
+                Hoops = _simHoopPos,
+                HoopCount = _simHoopCount,
                 Rays = _rays,
                 RayCount = 0,
                 BestIndex = -1,
@@ -3171,6 +3240,7 @@ namespace LifeslideGPWS
         {
             _simGemCount = 0;
             _simPwrCount = 0;
+            _simHoopCount = 0;
 
             if (_config.ApCollectTimeGems.Value && FiGemsList != null && FiGemPos != null && FiGemOffset != null && _cachedGemGroups != null)
             {
@@ -3279,6 +3349,79 @@ namespace LifeslideGPWS
                     _simPwrCount++;
                 }
             }
+
+            float hoopMaxSq = Mathf.Max(maxDist, 520f);
+            hoopMaxSq *= hoopMaxSq;
+            if (_cachedBirthHoops != null && _cachedBirthHoops.Length > 0)
+            {
+                for (int i = 0; i < _cachedBirthHoops.Length && _simHoopCount < MaxSimHoops; i++)
+                {
+                    BirthHoop bh = _cachedBirthHoops[i];
+                    if (bh == null || !bh.isActiveAndEnabled) continue;
+                    if (FiBirthHoopPassed != null && (bool)FiBirthHoopPassed.GetValue(bh)) continue;
+                    Vector3 hp = bh.transform.position;
+                    Collider col = bh.GetComponentInChildren<Collider>();
+                    if (col != null) hp = col.bounds.center;
+                    Vector3 d = hp - planePos;
+                    if (d.sqrMagnitude > hoopMaxSq || Vector3.Dot(d, fwd) < -2f) continue;
+                    if (_simHoopCount == 0) { _simHoopMin = hp; _simHoopMax = hp; }
+                    else
+                    {
+                        if (hp.x < _simHoopMin.x) _simHoopMin.x = hp.x; else if (hp.x > _simHoopMax.x) _simHoopMax.x = hp.x;
+                        if (hp.y < _simHoopMin.y) _simHoopMin.y = hp.y; else if (hp.y > _simHoopMax.y) _simHoopMax.y = hp.y;
+                        if (hp.z < _simHoopMin.z) _simHoopMin.z = hp.z; else if (hp.z > _simHoopMax.z) _simHoopMax.z = hp.z;
+                    }
+                    _simHoopPos[_simHoopCount] = hp;
+                    _simHoopCount++;
+                }
+            }
+            if (_cachedFlightHoops != null && _cachedFlightHoops.Length > 0)
+            {
+                for (int i = 0; i < _cachedFlightHoops.Length && _simHoopCount < MaxSimHoops; i++)
+                {
+                    FlightHoop fh = _cachedFlightHoops[i];
+                    if (fh == null || !fh.isActiveAndEnabled) continue;
+                    if (FiFlightHoopPassed != null && (bool)FiFlightHoopPassed.GetValue(fh)) continue;
+                    Vector3 hp = fh.transform.position;
+                    Collider col = fh.GetComponentInChildren<Collider>();
+                    if (col != null) hp = col.bounds.center;
+                    Vector3 d = hp - planePos;
+                    if (d.sqrMagnitude > hoopMaxSq || Vector3.Dot(d, fwd) < -2f) continue;
+                    if (_simHoopCount == 0) { _simHoopMin = hp; _simHoopMax = hp; }
+                    else
+                    {
+                        if (hp.x < _simHoopMin.x) _simHoopMin.x = hp.x; else if (hp.x > _simHoopMax.x) _simHoopMax.x = hp.x;
+                        if (hp.y < _simHoopMin.y) _simHoopMin.y = hp.y; else if (hp.y > _simHoopMax.y) _simHoopMax.y = hp.y;
+                        if (hp.z < _simHoopMin.z) _simHoopMin.z = hp.z; else if (hp.z > _simHoopMax.z) _simHoopMax.z = hp.z;
+                    }
+                    _simHoopPos[_simHoopCount] = hp;
+                    _simHoopCount++;
+                }
+            }
+        }
+
+        private bool FindNextSimHoop(ref MpcPhysicsState sim, int stamp, out Vector3 targetPos)
+        {
+            targetPos = Vector3.zero;
+            Vector3 bfwd = sim.Rot * Vector3.forward;
+            float bestDistSq = float.MaxValue;
+            bool found = false;
+            for (int i = 0; i < _simHoopCount; i++)
+            {
+                if (_simHoopStamp[i] == stamp) continue;
+                Vector3 hp = _simHoopPos[i];
+                Vector3 toH = hp - sim.Pos;
+                float dSq = toH.sqrMagnitude;
+                if (dSq < 4f * 4f || dSq > 480f * 480f) continue;
+                if (Vector3.Dot(toH, bfwd) < 2f) continue;
+                if (dSq < bestDistSq)
+                {
+                    bestDistSq = dSq;
+                    targetPos = hp;
+                    found = true;
+                }
+            }
+            return found;
         }
 
         private bool FindNextSimGem(ref MpcPhysicsState sim, int stamp, int hazardCount, bool preferDenseCluster, out Vector3 targetPos)
@@ -3438,6 +3581,39 @@ namespace LifeslideGPWS
                                 Vector3 bfwd = sim.Rot * Vector3.forward;
                                 sim.Vel = Vector3.ClampMagnitude(sim.Vel + bfwd * 14f, maxSpeed * 1.18f);
                             }
+                        }
+                    }
+                }
+            }
+
+            if (_simHoopCount > 0)
+            {
+                const float hPad = 32f;
+                if (b.x >= _simHoopMin.x - hPad && b.x <= _simHoopMax.x + hPad &&
+                    b.z >= _simHoopMin.z - hPad && b.z <= _simHoopMax.z + hPad &&
+                    b.y >= _simHoopMin.y - hPad && b.y <= _simHoopMax.y + hPad)
+                {
+                    const float hoopHitSq = 5.5f * 5.5f;
+                    const float hoopOuterSq = 30.0f * 30.0f;
+                    for (int i = 0; i < _simHoopCount; i++)
+                    {
+                        if (_simHoopStamp[i] == stamp) continue;
+                        Vector3 hp = _simHoopPos[i];
+                        if (Mathf.Abs(hp.x - b.x) > 32f || Mathf.Abs(hp.z - b.z) > 32f || Mathf.Abs(hp.y - b.y) > 32f) continue;
+                        float dSq = PointToSegmentDistSq(hp, a, b);
+                        if (dSq < res.MinHoopDist * res.MinHoopDist)
+                            res.MinHoopDist = Mathf.Sqrt(dSq);
+                        if (dSq <= hoopHitSq)
+                        {
+                            _simHoopStamp[i] = stamp;
+                            res.HoopsPredicted++;
+                            res.MinHoopDist = 0f;
+                        }
+                        else if (dSq <= hoopOuterSq)
+                        {
+                            float d = Mathf.Sqrt(dSq);
+                            float prox = 1f - (d - 5.5f) / 24.5f;
+                            res.HoopProxScore += prox * prox * 0.55f;
                         }
                     }
                 }

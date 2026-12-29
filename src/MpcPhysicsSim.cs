@@ -18,6 +18,9 @@ namespace LifeslideGPWS
         public float HazardTime;
         public int GemsPredicted;
         public int PowerupsPredicted;
+        public int HoopsPredicted;
+        public float MinHoopDist;
+        public float HoopProxScore;
         public bool CollectedWill;
         public float MinWillDist;
         public float WillCollectChance;
