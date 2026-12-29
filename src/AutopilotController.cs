@@ -2515,11 +2515,11 @@ namespace LifeslideGPWS
                 // Pre-collect flat lists of Time gems & Powerups out to ~680u for zero-alloc pickup simulation
                 GatherSimCollectibles(pos, fwd, heldPowerup, horizon * Mathf.Max(45f, maxSpd));
 
-                // Max lateral corridor bound from LevelController (use real level width, don't clip wide canyons at 52u!)
+                // Max lateral corridor bound from LevelController (cap wide 130u rims at 72u so AP stays in the playable canyon!)
                 float maxAllowedLat = 34f;
                 LevelController lc = LevelController.current;
                 if (lc != null && lc.constrainDistance.x > 6f)
-                    maxAllowedLat = Mathf.Clamp(lc.constrainDistance.x, 16f, 115f);
+                    maxAllowedLat = Mathf.Clamp(lc.constrainDistance.x, 16f, 72f);
 
                 // Capture live exact PlayerPhysics state & parameters
                 MpcPhysicsParams physParams;
@@ -2554,7 +2554,7 @@ namespace LifeslideGPWS
                 Vector2 prevCmd = _lastCommand;
                 bool holdingKnowledge = (heldPowerup != null && !heldPowerup.powerupUsed && heldPowerup.type == Powerup.PowerupType.Knowledge);
                 bool needKnowledgeGate = !holdingKnowledge && HasLockedManualUnlockableAhead(pos, fwd);
-                float followLatScale = Mathf.Clamp(maxAllowedLat / 42f, 1.0f, 1.85f);
+                float followLatScale = Mathf.Clamp(maxAllowedLat / 48f, 1.0f, 1.40f);
                 int bestIdx = 1;
                 float bestScore = -999999f;
 
@@ -2959,6 +2959,8 @@ namespace LifeslideGPWS
                     // --- Physics-Based Objective Score ---
                     // Convex time-weighted crash penalty: imminent crashes (< 3s) are catastrophic,
                     // whereas a crisp high-speed canyon line surviving 7.5s beats a stalling sky-climb!
+                    bool knowledgeDoorExempt = needKnowledgeGate && res.CollectedKnowledge
+                        && (!res.Crashed || res.CrashTime >= 3.2f || (res.CrashTime >= 1.0f && Mathf.Abs(res.CrashNormal.y) < 0.35f));
                     float survScore;
                     if (res.Crashed)
                     {
@@ -2979,8 +2981,9 @@ namespace LifeslideGPWS
                         {
                             survScore *= 0.50f;
                         }
-                        // Grabbing Knowledge when a locked gate blocks the path ahead IS how you clear the crash!
-                        if (needKnowledgeGate && res.CollectedKnowledge && res.CrashTime >= 1.0f)
+                        // Grabbing Knowledge when a locked vertical door blocks the path ahead IS how you clear the crash!
+                        // Do NOT exempt sloped canyon walls/floors (|CrashNormal.y| >= 0.35) below 3.2s!
+                        if (knowledgeDoorExempt)
                             survScore = 10f;
                     }
                     else
@@ -3076,18 +3079,23 @@ namespace LifeslideGPWS
                     // or a stalling dive-out (< 42% maxSpeed)! Exception: grabbing Knowledge for a locked gate ahead.
                     float itemSafeCrashT = (remainingTime >= 16f) ? 4.2f : 3.0f;
                     float itemZeroCrashT = (remainingTime >= 16f) ? 2.6f : 1.2f;
-                    if (res.Crashed && res.CrashTime < itemSafeCrashT && !(res.CollectedKnowledge && needKnowledgeGate && res.CrashTime >= 0.9f))
+                    if (res.Crashed && res.CrashTime < itemSafeCrashT && !knowledgeDoorExempt)
                         itemScore *= Mathf.Clamp01((res.CrashTime - itemZeroCrashT) / (itemSafeCrashT - itemZeroCrashT));
                     float minSpdRatio = res.MinSpeed / Mathf.Max(10f, physParams.MaxSpeed);
                     if (minSpdRatio < 0.42f && !res.CollectedWill)
                         itemScore *= Mathf.Clamp01((minSpdRatio - 0.22f) / 0.20f);
                     float effortPenalty = res.FirstCmd.sqrMagnitude * 1.85f; // Mild anti-whip tie-breaker (full authority still available!)
-                    // Anti-reversal damping when safe ahead (> 3.5s): prevents violent +0.99 <-> -0.85 S-whipping
-                    // that saws airspeed from 32 u/s down to 22 u/s! Emergency dodges (<= 3.5s) keep full snap authority.
+                    // Anti-reversal damping: prevents violent +0.99 <-> -0.85 S-whipping that saws airspeed down!
+                    // Keep 100% emergency dodge authority when c <= 1.8s (or c <= 3.5s when fast).
                     if (!res.Crashed || res.CrashTime > 3.5f)
                     {
                         float revX = Mathf.Abs(res.FirstCmd.x - prevCmd.x);
                         effortPenalty += revX * revX * 14f;
+                    }
+                    else if (res.CrashTime > 1.8f && speed < physParams.MaxSpeed * 0.65f)
+                    {
+                        float revX = Mathf.Abs(res.FirstCmd.x - prevCmd.x);
+                        effortPenalty += revX * revX * 8f;
                     }
                     float stabBonus = res.Crashed ? 0f : spec.StabilityBonus;
 
@@ -3191,11 +3199,13 @@ namespace LifeslideGPWS
             if (safeToRecoverEnergy && curAgl > 7.5f && nosePitchUpDegNow >= 18f && speed < maxSpd * 0.76f && targetCmd.y < 0.26f)
                 targetCmd.y = 0.26f;
             // Backside-of-power-curve guard: never keep pulling nose UP past +14 deg when slow (< 60% maxSpd),
-            // even near terrain (pulling deeper kills lift and guarantees a stall into the slope!).
+            // and when critically slow (< 52% maxSpd) at nose-up >= +12 deg, actively lower the nose to recover lift!
             if (nosePitchUpDegNow >= 14f && speed < maxSpd * 0.60f && targetCmd.y < 0f)
                 targetCmd.y = 0f;
-            if (nosePitchUpDegNow >= 18f && speed < maxSpd * 0.68f && targetCmd.y < 0.12f)
-                targetCmd.y = 0.12f;
+            if (nosePitchUpDegNow >= 12f && speed < maxSpd * 0.52f && targetCmd.y < 0.35f)
+                targetCmd.y = 0.35f;
+            if (nosePitchUpDegNow >= 18f && speed < maxSpd * 0.68f && targetCmd.y < 0.18f)
+                targetCmd.y = 0.18f;
             bool urgentTurn = best.CrashTime < 2.5f || best.HitHazard || best.CollectedWill || best.Index >= 9;
             float cmdRate = urgentTurn ? 26f : 18f;
             _smoothedCommand = Vector2.Lerp(_lastCommand, targetCmd, Mathf.Clamp01(dt * cmdRate));
