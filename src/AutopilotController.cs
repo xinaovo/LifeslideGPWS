@@ -3124,10 +3124,12 @@ namespace LifeslideGPWS
             float nosePitchUpDegNow = Mathf.Asin(Mathf.Clamp(trs.forward.y, -1f, 1f)) * Mathf.Rad2Deg;
             if (curAgl < 4.5f && vel.y < -9.0f && speed > maxSpd * 0.56f && nosePitchUpDegNow < 6f)
                 targetCmd.y = Mathf.Min(targetCmd.y, -0.55f);
-            // Hard anti-stall ceiling: when already nose-high (>= +14 deg) and slow (< 74% maxSpeed) with open floor below,
-            // prevent commanding even steeper climb!
-            if (curAgl > 6.5f && nosePitchUpDegNow >= 14f && speed < maxSpd * 0.74f && targetCmd.y < 0f)
+            // Hard anti-stall ceiling: when already nose-high (>= +14 deg) and slow (< 78% maxSpeed),
+            // prevent commanding even steeper climb — and gently lower nose past +19 deg to avoid ballooning into ridges!
+            if (curAgl > 2.5f && nosePitchUpDegNow >= 14f && speed < maxSpd * 0.78f && targetCmd.y < 0f)
                 targetCmd.y = 0f;
+            if (curAgl > 3.5f && nosePitchUpDegNow >= 19f && speed < maxSpd * 0.76f && targetCmd.y < 0.22f)
+                targetCmd.y = 0.22f;
             bool urgentTurn = best.CrashTime < 2.5f || best.HitHazard || best.CollectedWill || best.Index >= 9;
             float cmdRate = urgentTurn ? 26f : 18f;
             _smoothedCommand = Vector2.Lerp(_lastCommand, targetCmd, Mathf.Clamp01(dt * cmdRate));
