@@ -2957,6 +2957,10 @@ namespace LifeslideGPWS
                         {
                             survScore *= 0.35f;
                         }
+                        else if (res.CrashTime >= 3.0f && remainingTime < 20f && res.GemsPredicted >= 8)
+                        {
+                            survScore *= 0.50f;
+                        }
                         // Grabbing Knowledge when a locked gate blocks the path ahead IS how you clear the crash!
                         if (needKnowledgeGate && res.CollectedKnowledge && res.CrashTime >= 1.0f)
                             survScore = 10f;
@@ -3135,18 +3139,18 @@ namespace LifeslideGPWS
             float nosePitchUpDegNow = Mathf.Asin(Mathf.Clamp(trs.forward.y, -1f, 1f)) * Mathf.Rad2Deg;
             if (curAgl < 4.5f && vel.y < -9.0f && speed > maxSpd * 0.56f && nosePitchUpDegNow < 6f)
                 targetCmd.y = Mathf.Min(targetCmd.y, -0.55f);
-            // Hard anti-stall & low-energy recovery (real-aviation: push nose gently down to regain airspeed!):
-            // Prevent +25..+29 deg zoom-climb balloons and stop holding +9..+12 deg pitch below 66% maxSpd.
+            // Hard anti-stall & low-energy recovery (real-aviation: push nose gently down ONLY with safe AGL!):
+            // Prevent +25..+29 deg zoom-climb balloons and stop holding +9..+12 deg pitch below 66% maxSpd when high.
             if (curAgl > 2.5f && speed < maxSpd * 0.85f && targetCmd.y < -0.68f && best.CrashTime > 1.4f)
                 targetCmd.y = -0.68f;
-            if (curAgl > 2.2f && nosePitchUpDegNow >= 4f && speed < maxSpd * 0.66f && targetCmd.y < 0.28f)
-                targetCmd.y = 0.28f;
-            if (curAgl > 2.5f && nosePitchUpDegNow >= 8f && speed < maxSpd * 0.72f && targetCmd.y < 0f)
+            if (curAgl > 8.5f && nosePitchUpDegNow >= 4f && speed < maxSpd * 0.66f && targetCmd.y < 0.24f)
+                targetCmd.y = 0.24f;
+            if (curAgl > 5.0f && nosePitchUpDegNow >= 10f && speed < maxSpd * 0.72f && targetCmd.y < 0f)
                 targetCmd.y = 0f;
-            if (curAgl > 2.5f && nosePitchUpDegNow >= 14f && speed < maxSpd * 0.78f && targetCmd.y < 0f)
+            if (curAgl > 3.5f && nosePitchUpDegNow >= 14f && speed < maxSpd * 0.78f && targetCmd.y < 0f)
                 targetCmd.y = 0f;
-            if (curAgl > 3.5f && nosePitchUpDegNow >= 18f && speed < maxSpd * 0.76f && targetCmd.y < 0.28f)
-                targetCmd.y = 0.28f;
+            if (curAgl > 7.5f && nosePitchUpDegNow >= 18f && speed < maxSpd * 0.76f && targetCmd.y < 0.26f)
+                targetCmd.y = 0.26f;
             bool urgentTurn = best.CrashTime < 2.5f || best.HitHazard || best.CollectedWill || best.Index >= 9;
             float cmdRate = urgentTurn ? 26f : 18f;
             _smoothedCommand = Vector2.Lerp(_lastCommand, targetCmd, Mathf.Clamp01(dt * cmdRate));
