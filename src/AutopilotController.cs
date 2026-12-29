@@ -2554,12 +2554,14 @@ namespace LifeslideGPWS
                 Vector2 prevCmd = _lastCommand;
                 bool holdingKnowledge = (heldPowerup != null && !heldPowerup.powerupUsed && heldPowerup.type == Powerup.PowerupType.Knowledge);
                 bool needKnowledgeGate = !holdingKnowledge && HasLockedManualUnlockableAhead(pos, fwd);
+                float followLatScale = Mathf.Clamp(maxAllowedLat / 42f, 1.0f, 1.85f);
                 int bestIdx = 1;
                 float bestScore = -999999f;
 
                 for (int pi = 0; pi < MaxMpcPlans; pi++)
                 {
                     MpcPlanSpec spec = MpcSpecs[pi];
+                    float followLat = spec.FollowLat * followLatScale;
                     MpcPlanResult res = _mpcPlans[pi];
                     res.Name = spec.Name;
                     res.Index = pi;
@@ -2666,7 +2668,7 @@ namespace LifeslideGPWS
                             if (FindNextSimHoop(ref sim, stamp, out hTgt))
                                 cmd = ComputeMpcBodySteer(ref sim, hTgt, 0.056f, 0.056f);
                             else
-                                cmd = ComputeSplineFollowSteer(ref sim, hasSpline, splineCount, ref splineCursor, spec.FollowLat, spec.FollowAlt);
+                                cmd = ComputeSplineFollowSteer(ref sim, hasSpline, splineCount, ref splineCursor, followLat, spec.FollowAlt);
                         }
                         else if (seekGemActive && t < 3.2f)
                         {
@@ -2686,7 +2688,7 @@ namespace LifeslideGPWS
                                 }
                             }
                             else
-                                cmd = ComputeSplineFollowSteer(ref sim, hasSpline, splineCount, ref splineCursor, spec.FollowLat, spec.FollowAlt);
+                                cmd = ComputeSplineFollowSteer(ref sim, hasSpline, splineCount, ref splineCursor, followLat, spec.FollowAlt);
                         }
                         else if (seekGemClusterActive && t < 4.2f)
                         {
@@ -2704,7 +2706,7 @@ namespace LifeslideGPWS
                                 }
                             }
                             else
-                                cmd = ComputeSplineFollowSteer(ref sim, hasSpline, splineCount, ref splineCursor, spec.FollowLat, spec.FollowAlt);
+                                cmd = ComputeSplineFollowSteer(ref sim, hasSpline, splineCount, ref splineCursor, followLat, spec.FollowAlt);
                         }
                         else if (seekPwrActive && t < (needKnowledgeGate ? 5.0f : 3.8f))
                         {
@@ -2715,11 +2717,11 @@ namespace LifeslideGPWS
                                     ? ComputeMpcBodySteer(ref sim, pTgt, 0.056f, 0.058f)
                                     : ComputeMpcBodySteer(ref sim, pTgt, 0.044f, 0.042f);
                             else
-                                cmd = ComputeSplineFollowSteer(ref sim, hasSpline, splineCount, ref splineCursor, spec.FollowLat, spec.FollowAlt);
+                                cmd = ComputeSplineFollowSteer(ref sim, hasSpline, splineCount, ref splineCursor, followLat, spec.FollowAlt);
                         }
                         else
                         {
-                            cmd = ComputeSplineFollowSteer(ref sim, hasSpline, splineCount, ref splineCursor, spec.FollowLat, spec.FollowAlt);
+                            cmd = ComputeSplineFollowSteer(ref sim, hasSpline, splineCount, ref splineCursor, followLat, spec.FollowAlt);
                         }
 
                         if (!firstCmdSet)
@@ -2892,8 +2894,16 @@ namespace LifeslideGPWS
                                 Vector3 segDir = segVec / segLen;
                                 bool isFirstSeg = (lastCastPos == initState.Pos);
                                 float startPad = isFirstSeg ? 0.5f : 0f;
-                                float hitDist;
-                                if (segLen > startPad + 0.1f && FindClosestValidHit(lastCastPos + segDir * startPad, segDir, segLen - startPad, castRadius, mask, trs, out hitDist, isFirstSeg))
+                                float hitDist = 0f;
+                                bool segHit = segLen > startPad + 0.1f && FindClosestValidHit(lastCastPos + segDir * startPad, segDir, segLen - startPad, castRadius, mask, trs, out hitDist, isFirstSeg);
+                                // Catch close walls (< castRadius) hidden by SphereCast distance==0 + skipZeroDist on segment 1
+                                // without false-triggering on flat ground directly underneath.
+                                if (!segHit && isFirstSeg && segLen > 0.25f)
+                                {
+                                    segHit = FindClosestValidHit(lastCastPos, segDir, segLen, 0f, mask, trs, out hitDist, true);
+                                    if (segHit) startPad = 0f;
+                                }
+                                if (segHit)
                                 {
                                     res.Crashed = true;
                                     res.CrashTime = t - simDt * 0.5f;
@@ -3000,9 +3010,14 @@ namespace LifeslideGPWS
                     float spdLossScale = 1.0f - willChance;
                     float netSpdDrop = Mathf.Max(0f, initSpeedSim - res.EndSpeed) + Mathf.Max(0f, initSpeedSim - res.AvgSpeed) * 1.25f;
                     // Keep physical stall / min-speed guards active so chasing WILL+ never pitches up into a stall!
-                    // Only the speed-loss penalty (energyLossPenalty & netSpdDrop) is cancelled out by WILL+ pickup chance.
-                    float effEnergyLossPen = energyLossPenalty * spdLossScale;
-                    float energyScore = (res.AvgSpeed * 1.45f + res.EndSpeed * 0.70f - netSpdDrop * 1.65f * spdLossScale) * energyScale - stallPenalty - effEnergyLossPen - minSpdPen;
+                    // Only the speed-loss penalty (energyLossPenalty & netSpdDrop) is cancelled out by WILL+ pickup chance
+                    // or faded during imminent crash avoidance (< 3.8s) so a 2.3s dive never beats a 3.2s climb over a ridge!
+                    float spdLossCrashScale = (res.Crashed && res.CrashTime < 3.8f)
+                        ? Mathf.Clamp01((res.CrashTime - 1.0f) / 2.8f)
+                        : 1.0f;
+                    float effSpdLossScale = spdLossScale * spdLossCrashScale;
+                    float effEnergyLossPen = energyLossPenalty * effSpdLossScale;
+                    float energyScore = (res.AvgSpeed * 1.45f + res.EndSpeed * 0.70f - netSpdDrop * 1.65f * effSpdLossScale) * energyScale - stallPenalty - effEnergyLossPen - minSpdPen;
                     // Don't let AvgSpeed / Progress let a 0.7s head-on dive outscore a 0.7s glancing escape turn!
                     if (res.Crashed && res.CrashTime < 2.2f)
                     {
