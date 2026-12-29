@@ -2515,11 +2515,11 @@ namespace LifeslideGPWS
                 // Pre-collect flat lists of Time gems & Powerups out to ~680u for zero-alloc pickup simulation
                 GatherSimCollectibles(pos, fwd, heldPowerup, horizon * Mathf.Max(45f, maxSpd));
 
-                // Max lateral corridor bound from LevelController
+                // Max lateral corridor bound from LevelController (use real level width, don't clip wide canyons at 52u!)
                 float maxAllowedLat = 34f;
                 LevelController lc = LevelController.current;
                 if (lc != null && lc.constrainDistance.x > 6f)
-                    maxAllowedLat = Mathf.Clamp(lc.constrainDistance.x, 16f, 52f);
+                    maxAllowedLat = Mathf.Clamp(lc.constrainDistance.x, 16f, 115f);
 
                 // Capture live exact PlayerPhysics state & parameters
                 MpcPhysicsParams physParams;
@@ -2530,13 +2530,18 @@ namespace LifeslideGPWS
                 {
                     _mpcLoggedParams = true;
                     UnityEngine.Debug.Log(string.Format(
-                        "[LifeslideGPWS] MPC PARAMS: mass={0:F2} drag={1:F2} grav={2:F1}*{3:F2} lift={4:F2} maxSpd={5:F1} fric={6:F2} man={7:F1} cushH={8:F1} fa={9} curves=({10},{11},{12})",
+                        "[LifeslideGPWS] MPC PARAMS: mass={0:F2} drag={1:F2} grav={2:F1}*{3:F2} lift={4:F2} maxSpd={5:F1} fric={6:F2} man={7:F1} cushH={8:F1} fa={9} curves=({10},{11},{12}) cDist=({13:F0},{14:F0}) cCtr=({15:F0},{16:F0}) maxLat={17:F0}",
                         physParams.Mass, physParams.Drag, physParams.Gravity, physParams.GravityWeight,
                         physParams.MultipliedLift, physParams.MaxSpeed, physParams.AirFriction,
                         physParams.Maneuverability, physParams.CushionHeight, physParams.UseFlightAssist,
                         physParams.SpeedPickupCurve != null ? 1 : 0,
                         physParams.SpeedAlignCurve != null ? 1 : 0,
-                        physParams.TakeoffCurve != null ? 1 : 0));
+                        physParams.TakeoffCurve != null ? 1 : 0,
+                        lc != null ? lc.constrainDistance.x : 0f,
+                        lc != null ? lc.constrainDistance.y : 0f,
+                        lc != null ? lc.constrainCenter.x : 0f,
+                        lc != null ? lc.constrainCenter.y : 0f,
+                        maxAllowedLat));
                 }
 
                 // Starting ground sample for cushion
@@ -2547,7 +2552,8 @@ namespace LifeslideGPWS
                     : Vector3.up;
 
                 Vector2 prevCmd = _lastCommand;
-                bool needKnowledgeGate = HasLockedManualUnlockableAhead(pos, fwd);
+                bool holdingKnowledge = (heldPowerup != null && !heldPowerup.powerupUsed && heldPowerup.type == Powerup.PowerupType.Knowledge);
+                bool needKnowledgeGate = !holdingKnowledge && HasLockedManualUnlockableAhead(pos, fwd);
                 int bestIdx = 1;
                 float bestScore = -999999f;
 
@@ -2704,7 +2710,7 @@ namespace LifeslideGPWS
                         {
                             // Hunt reachable powerups (~180u, prioritizing Knowledge for locked gates, then WILL+)!
                             Vector3 pTgt;
-                            if (FindNextSimPowerup(ref sim, stamp, hazardCount, out pTgt))
+                            if (FindNextSimPowerup(ref sim, stamp, hazardCount, needKnowledgeGate, out pTgt))
                                 cmd = needKnowledgeGate
                                     ? ComputeMpcBodySteer(ref sim, pTgt, 0.056f, 0.058f)
                                     : ComputeMpcBodySteer(ref sim, pTgt, 0.044f, 0.042f);
@@ -2798,7 +2804,7 @@ namespace LifeslideGPWS
                         float estAgl = sim.Pos.y - approxFloorY;
                         // Keep plane in the productive canyon band; discourage soaring high when low on time!
                         bool chasingHoop = (_simHoopCount > 0);
-                        bool chasingItemLow = (spec.Mode == 2 || spec.Mode == 3 || spec.Mode == 6) && (res.GemsPredicted > 0 || res.GemProxScore > 1.2f || res.PowerupsPredicted > 0 || res.MinWillDist < 18f || seekPwrActive || chasingHoop || (needKnowledgeGate && spec.Mode == 3));
+                        bool chasingItemLow = (spec.Mode == 2 || spec.Mode == 3 || spec.Mode == 6) && (res.GemsPredicted > 0 || res.GemProxScore > 1.2f || res.PowerupsPredicted > 0 || res.MinWillDist < 18f || chasingHoop || (needKnowledgeGate && res.MinKnowledgeDist < 22f));
                         float ceilH = chasingHoop ? 65f : ((remainingTime < 24f) ? 15.5f : ((remainingTime < 34f) ? 21.5f : 27f));
                         float ceilW = chasingHoop ? 0.15f : ((remainingTime < 24f) ? 3.80f : ((remainingTime < 34f) ? 2.00f : 0.85f));
                         if (estAgl > ceilH && !res.CollectedWill && res.GemsPredicted == 0)
@@ -2936,6 +2942,8 @@ namespace LifeslideGPWS
                     float penNorm = Mathf.Clamp(4.0f / aliveDur, 0.45f, 3.0f);
                     latPenalty *= penNorm;
                     altPenalty *= penNorm;
+                    if (latPenalty > 160f) latPenalty = 160f;
+                    if (altPenalty > 200f) altPenalty = 200f;
                     if (stallPenalty > 420f) stallPenalty = 420f;
 
                     // --- Physics-Based Objective Score ---
@@ -3010,26 +3018,29 @@ namespace LifeslideGPWS
                     {
                         float crit = Mathf.Clamp01(Mathf.InverseLerp(12f, 2f, remainingTime));
                         gemUnitVal = Mathf.Lerp(26f, 42f, crit);
-                        gemCap = 480f;
+                        gemCap = 1100f;
                     }
                     else if (remainingTime < 22f)
                     {
                         float urg = Mathf.Clamp01(Mathf.InverseLerp(22f, 12f, remainingTime));
                         gemUnitVal = Mathf.Lerp(16f, 26f, urg);
-                        gemCap = 360f;
+                        gemCap = 720f;
                     }
                     else if (remainingTime < 38f)
                     {
                         float warm = Mathf.Clamp01(Mathf.InverseLerp(38f, 22f, remainingTime));
                         gemUnitVal = Mathf.Lerp(7.5f, 16f, warm);
-                        gemCap = 280f;
+                        gemCap = 450f;
                     }
                     else
                     {
                         gemUnitVal = Mathf.Lerp(3.5f, 7.5f, timeUrgency);
-                        gemCap = 200f;
+                        gemCap = 260f;
                     }
-                    float itemScore = Mathf.Min(gemCap, res.GemsPredicted * gemUnitVal);
+                    // Keep strong monotonic incentive from 12 -> 34+ gems so 13 gems NEVER ties with 29 gems at the cap!
+                    float fullGems = Mathf.Min(res.GemsPredicted, 20);
+                    float extraGems = Mathf.Max(0, res.GemsPredicted - 20);
+                    float itemScore = Mathf.Min(gemCap, (fullGems + extraGems * 0.45f) * gemUnitVal);
                     // Soft proximity shaping bonus for near-missed yellow Time gems (gives smooth gradient to pull toward ribbons!)
                     float proxBonus = Mathf.Min(60f, res.GemProxScore * Mathf.Lerp(2.0f, 5.5f, timeUrgency));
                     itemScore += proxBonus;
@@ -3560,14 +3571,13 @@ namespace LifeslideGPWS
             return false;
         }
 
-        private bool FindNextSimPowerup(ref MpcPhysicsState sim, int stamp, int hazardCount, out Vector3 targetPos)
+        private bool FindNextSimPowerup(ref MpcPhysicsState sim, int stamp, int hazardCount, bool needKnowledge, out Vector3 targetPos)
         {
             targetPos = Vector3.zero;
             Vector3 bfwd = sim.Rot * Vector3.forward;
             float bestScore = float.MinValue;
             bool found = false;
 
-            bool needKnowledge = HasLockedManualUnlockableAhead(sim.Pos, bfwd);
             for (int i = 0; i < _simPwrCount; i++)
             {
                 if (_simPwrStamp[i] == stamp) continue;
