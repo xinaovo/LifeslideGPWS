@@ -2763,7 +2763,7 @@ namespace LifeslideGPWS
                         if (t < 2.0f && cmd.y < -0.15f && spdFracSim < 0.88f)
                             energyLossPenalty += (-cmd.y - 0.15f) * (1.05f - spdFracSim) * 32f * simDt;
                         if (t < 1.5f && Mathf.Abs(cmd.x) > 0.55f && spdFracSim < 0.76f)
-                            energyLossPenalty += (Mathf.Abs(cmd.x) - 0.55f) * (0.90f - spdFracSim) * 18f * simDt;
+                            energyLossPenalty += (Mathf.Abs(cmd.x) - 0.55f) * (0.90f - spdFracSim) * 45f * simDt;
 
                         // Update spline cursor & approximate ground height for cushion
                         float curLat = 0f;
@@ -3054,6 +3054,13 @@ namespace LifeslideGPWS
                     if (minSpdRatio < 0.42f && !res.CollectedWill)
                         itemScore *= Mathf.Clamp01((minSpdRatio - 0.22f) / 0.20f);
                     float effortPenalty = res.FirstCmd.sqrMagnitude * 1.85f; // Mild anti-whip tie-breaker (full authority still available!)
+                    // Anti-reversal damping when safe ahead (> 3.5s): prevents violent +0.99 <-> -0.85 S-whipping
+                    // that saws airspeed from 32 u/s down to 22 u/s! Emergency dodges (<= 3.5s) keep full snap authority.
+                    if (!res.Crashed || res.CrashTime > 3.5f)
+                    {
+                        float revX = Mathf.Abs(res.FirstCmd.x - prevCmd.x);
+                        effortPenalty += revX * revX * 14f;
+                    }
                     float stabBonus = res.Crashed ? 0f : spec.StabilityBonus;
 
                     float effHazPen = res.HazardPenalty;
@@ -3139,18 +3146,25 @@ namespace LifeslideGPWS
             float nosePitchUpDegNow = Mathf.Asin(Mathf.Clamp(trs.forward.y, -1f, 1f)) * Mathf.Rad2Deg;
             if (curAgl < 4.5f && vel.y < -9.0f && speed > maxSpd * 0.56f && nosePitchUpDegNow < 6f)
                 targetCmd.y = Mathf.Min(targetCmd.y, -0.55f);
-            // Hard anti-stall & low-energy recovery (real-aviation: push nose gently down ONLY with safe AGL!):
-            // Prevent +25..+29 deg zoom-climb balloons and stop holding +9..+12 deg pitch below 66% maxSpd when high.
+            // Hard anti-stall & low-energy recovery (real-aviation: push nose gently down ONLY when open sky ahead!):
+            // Never fight a climb plan over a rising canyon wall or mushroom ledge when CENTER crashes within 4.0s!
+            bool centerClearAhead = (!_mpcPlans[3].Crashed || _mpcPlans[3].CrashTime > 4.0f);
+            bool safeToRecoverEnergy = (!best.Crashed || best.CrashTime > 5.0f) && centerClearAhead;
+            if (curAgl < 4.5f && nosePitchUpDegNow > 4f && targetCmd.y < -0.45f && best.CrashTime > 1.2f)
+                targetCmd.y = -0.45f;
             if (curAgl > 2.5f && speed < maxSpd * 0.85f && targetCmd.y < -0.68f && best.CrashTime > 1.4f)
                 targetCmd.y = -0.68f;
-            if (curAgl > 8.5f && nosePitchUpDegNow >= 4f && speed < maxSpd * 0.66f && targetCmd.y < 0.24f)
+            if (safeToRecoverEnergy && curAgl > 8.5f && nosePitchUpDegNow >= 4f && speed < maxSpd * 0.66f && targetCmd.y < 0.24f)
                 targetCmd.y = 0.24f;
-            if (curAgl > 5.0f && nosePitchUpDegNow >= 10f && speed < maxSpd * 0.72f && targetCmd.y < 0f)
+            if (safeToRecoverEnergy && curAgl > 5.0f && nosePitchUpDegNow >= 10f && speed < maxSpd * 0.72f && targetCmd.y < 0f)
                 targetCmd.y = 0f;
-            if (curAgl > 3.5f && nosePitchUpDegNow >= 14f && speed < maxSpd * 0.78f && targetCmd.y < 0f)
+            if (safeToRecoverEnergy && curAgl > 3.5f && nosePitchUpDegNow >= 15f && speed < maxSpd * 0.78f && targetCmd.y < 0f)
                 targetCmd.y = 0f;
-            if (curAgl > 7.5f && nosePitchUpDegNow >= 18f && speed < maxSpd * 0.76f && targetCmd.y < 0.26f)
+            if (safeToRecoverEnergy && curAgl > 7.5f && nosePitchUpDegNow >= 18f && speed < maxSpd * 0.76f && targetCmd.y < 0.26f)
                 targetCmd.y = 0.26f;
+            // Absolute back-flip/stall guard even near terrain
+            if (nosePitchUpDegNow >= 24f && speed < maxSpd * 0.62f && targetCmd.y < 0f)
+                targetCmd.y = 0f;
             bool urgentTurn = best.CrashTime < 2.5f || best.HitHazard || best.CollectedWill || best.Index >= 9;
             float cmdRate = urgentTurn ? 26f : 18f;
             _smoothedCommand = Vector2.Lerp(_lastCommand, targetCmd, Mathf.Clamp01(dt * cmdRate));
