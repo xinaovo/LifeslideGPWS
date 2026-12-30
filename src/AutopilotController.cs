@@ -2817,11 +2817,11 @@ namespace LifeslideGPWS
                             altPenalty += (2.6f - estAgl) * simDt * 10.0f;
                         else if (estAgl < 4.5f && sim.Vel.y < -4f)
                             altPenalty += (4.5f - estAgl) * simDt * 5.0f;
-                        if (t < 2.0f && estAgl < physParams.CushionHeight + 12f && (distSinceStart - lastGroundRayArc) > 26f)
+                        if (t < 2.0f && (distSinceStart - lastGroundRayArc) > 26f)
                         {
                             lastGroundRayArc = distSinceStart;
                             float gd;
-                            if (FindClosestValidHit(sim.Pos + Vector3.up * 0.5f, Vector3.down, 36f, 0f, mask, trs, out gd))
+                            if (FindClosestValidHit(sim.Pos + Vector3.up * 0.5f, Vector3.down, 42f, 0f, mask, trs, out gd))
                             {
                                 hasGround = true;
                                 groundDist = Mathf.Max(0f, gd - 0.5f);
@@ -2834,7 +2834,7 @@ namespace LifeslideGPWS
                                 groundNormal = Vector3.up;
                             }
                         }
-                        else
+                        else if (t >= 2.0f)
                         {
                             hasGround = estAgl < 45f;
                             groundDist = Mathf.Max(0f, estAgl);
@@ -2991,8 +2991,8 @@ namespace LifeslideGPWS
                         survScore = 24f;
                     }
                     float progScore = res.ProgressUnits * 0.36f;
-                    float minSpdThresh = physParams.MaxSpeed * 0.54f;
-                    float minSpdPen = (res.MinSpeed < minSpdThresh) ? ((minSpdThresh - res.MinSpeed) * 2.8f) : 0f;
+                    float minSpdThresh = physParams.MaxSpeed * 0.62f;
+                    float minSpdPen = (res.MinSpeed < minSpdThresh) ? ((minSpdThresh - res.MinSpeed) * 3.8f) : 0f;
                     float energyScale = 70f / Mathf.Max(20f, physParams.MaxSpeed);
                     // Possibility to collect green WILL+ acceleration item cancels out speed loss penalty!
                     // Exact pickup = 100% cancel; near-miss (5.4u .. 19u) = proportional cancel up to 85%.
