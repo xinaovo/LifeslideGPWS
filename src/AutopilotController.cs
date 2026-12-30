@@ -2515,11 +2515,11 @@ namespace LifeslideGPWS
                 // Pre-collect flat lists of Time gems & Powerups out to ~680u for zero-alloc pickup simulation
                 GatherSimCollectibles(pos, fwd, heldPowerup, horizon * Mathf.Max(45f, maxSpd));
 
-                // Max lateral corridor bound from LevelController (cap wide 130u rims at 72u so AP stays in the playable canyon!)
+                // Max lateral corridor bound from LevelController (cap wide 130-160u rims at 56u so AP stays in the playable canyon!)
                 float maxAllowedLat = 34f;
                 LevelController lc = LevelController.current;
                 if (lc != null && lc.constrainDistance.x > 6f)
-                    maxAllowedLat = Mathf.Clamp(lc.constrainDistance.x, 16f, 72f);
+                    maxAllowedLat = Mathf.Clamp(lc.constrainDistance.x, 16f, 56f);
 
                 // Capture live exact PlayerPhysics state & parameters
                 MpcPhysicsParams physParams;
@@ -2554,7 +2554,7 @@ namespace LifeslideGPWS
                 Vector2 prevCmd = _lastCommand;
                 bool holdingKnowledge = (heldPowerup != null && !heldPowerup.powerupUsed && heldPowerup.type == Powerup.PowerupType.Knowledge);
                 bool needKnowledgeGate = !holdingKnowledge && HasLockedManualUnlockableAhead(pos, fwd);
-                float followLatScale = Mathf.Clamp(maxAllowedLat / 48f, 1.0f, 1.40f);
+                float followLatScale = Mathf.Clamp(maxAllowedLat / 48f, 1.0f, 1.20f);
                 int bestIdx = 1;
                 float bestScore = -999999f;
 
@@ -2670,7 +2670,7 @@ namespace LifeslideGPWS
                             else
                                 cmd = ComputeSplineFollowSteer(ref sim, hasSpline, splineCount, ref splineCursor, followLat, spec.FollowAlt);
                         }
-                        else if (seekGemActive && t < 3.2f)
+                        else if (seekGemActive && t < 5.2f)
                         {
                             // Grab the nearest reachable yellow Time ribbon (~150u), then return smoothly to the spline!
                             Vector3 gTgt;
@@ -2690,7 +2690,7 @@ namespace LifeslideGPWS
                             else
                                 cmd = ComputeSplineFollowSteer(ref sim, hasSpline, splineCount, ref splineCursor, followLat, spec.FollowAlt);
                         }
-                        else if (seekGemClusterActive && t < 4.2f)
+                        else if (seekGemClusterActive && t < 6.2f)
                         {
                             // Steer toward the densest upcoming Time cluster (~200u), then return smoothly to the spline!
                             Vector3 gTgt;
@@ -2785,12 +2785,12 @@ namespace LifeslideGPWS
                             float absLat = Mathf.Abs(curLat);
                             if (absLat > res.MaxAbsLat) res.MaxAbsLat = absLat;
 
-                            if (absLat > maxAllowedLat * 0.85f)
+                            if (absLat > maxAllowedLat * 0.72f)
                             {
-                                float over = absLat - maxAllowedLat * 0.85f;
-                                latPenalty += over * simDt * 0.22f;
+                                float over = absLat - maxAllowedLat * 0.72f;
+                                latPenalty += over * simDt * 0.35f;
                                 if (absLat > maxAllowedLat)
-                                    latPenalty += (absLat - maxAllowedLat) * simDt * 1.65f;
+                                    latPenalty += (absLat - maxAllowedLat) * simDt * 2.15f;
                             }
 
                             if (_splineArcDist[splineCursor] > maxArc)
@@ -2841,8 +2841,8 @@ namespace LifeslideGPWS
                             groundNormal = Vector3.up;
                         }
 
-                        // Check predicted collectibles (only within 6.5s) AND hazards every physics step (pure math, zero raycasts!)
-                        if (t < 6.5f)
+                        // Check predicted collectibles (only within 7.8s) AND hazards every physics step (pure math, zero raycasts!)
+                        if (t < 7.8f)
                             CheckSimCollectibles(prevPos, sim.Pos, stamp, ref res, ref sim, physParams.MaxSpeed);
                         if (hazardCount > 0)
                         {
@@ -2952,7 +2952,7 @@ namespace LifeslideGPWS
                     float penNorm = Mathf.Clamp(4.0f / aliveDur, 0.45f, 3.0f);
                     latPenalty *= penNorm;
                     altPenalty *= penNorm;
-                    if (latPenalty > 160f) latPenalty = 160f;
+                    if (latPenalty > 280f) latPenalty = 280f;
                     if (altPenalty > 200f) altPenalty = 200f;
                     if (stallPenalty > 420f) stallPenalty = 420f;
 
@@ -3198,14 +3198,16 @@ namespace LifeslideGPWS
                 targetCmd.y = 0f;
             if (safeToRecoverEnergy && curAgl > 7.5f && nosePitchUpDegNow >= 18f && speed < maxSpd * 0.76f && targetCmd.y < 0.26f)
                 targetCmd.y = 0.26f;
-            // Backside-of-power-curve guard: never keep pulling nose UP past +14 deg when slow (< 60% maxSpd),
-            // and when critically slow (< 52% maxSpd) at nose-up >= +12 deg, actively lower the nose to recover lift!
+            // Backside-of-power-curve guard: stop ballooning +14 -> +32 deg while slow,
+            // gated gently by AGL so we never slam nose-first into a low slide/floor (e.g. Slide_A at 2.1u AGL!).
             if (nosePitchUpDegNow >= 14f && speed < maxSpd * 0.60f && targetCmd.y < 0f)
                 targetCmd.y = 0f;
-            if (nosePitchUpDegNow >= 12f && speed < maxSpd * 0.52f && targetCmd.y < 0.35f)
+            if (curAgl > 6.5f && nosePitchUpDegNow >= 12f && speed < maxSpd * 0.54f && targetCmd.y < 0.35f)
                 targetCmd.y = 0.35f;
-            if (nosePitchUpDegNow >= 18f && speed < maxSpd * 0.68f && targetCmd.y < 0.18f)
-                targetCmd.y = 0.18f;
+            if (curAgl > 5.0f && nosePitchUpDegNow >= 18f && speed < maxSpd * 0.68f && targetCmd.y < 0.32f)
+                targetCmd.y = 0.32f;
+            if (nosePitchUpDegNow >= 22f && speed < maxSpd * 0.80f && targetCmd.y < 0.38f)
+                targetCmd.y = 0.38f;
             bool urgentTurn = best.CrashTime < 2.5f || best.HitHazard || best.CollectedWill || best.Index >= 9;
             float cmdRate = urgentTurn ? 26f : 18f;
             _smoothedCommand = Vector2.Lerp(_lastCommand, targetCmd, Mathf.Clamp01(dt * cmdRate));
@@ -3539,8 +3541,8 @@ namespace LifeslideGPWS
             Vector3 bfwd = sim.Rot * Vector3.forward;
             float bestScore = float.MinValue;
             bool found = false;
-            float maxD = preferDenseCluster ? 280f : 260f;
-            float minDot = preferDenseCluster ? 0.30f : 0.35f;
+            float maxD = preferDenseCluster ? 340f : 300f;
+            float minDot = preferDenseCluster ? 0.22f : 0.25f;
 
             for (int i = 0; i < _simGemCount; i++)
             {
